@@ -128,10 +128,7 @@ class UserListCreateView(APIView):
         serializer= UserCreateSerializer(data= request.data, context={"request":request})
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            user= serializer.save(
-                created_by=request.user,
-                modified_by=request.user
-            )
+            user= serializer.save(created_by=request.user)
             # if user.profile and user.profile.role.lower() == "client":
             #     Client.objects.create(
             #         first_name=user.first_name,
@@ -218,23 +215,8 @@ class UserDetailView(APIView):
 
         serializer= UserUpdateSerializer(
             user, data=request.data, partial=partial, context={"request": request})
-        # with transaction.atomic():
-        #     user = serializer.save(modified_by=request.user)
-
-        #     if user.profile and user.profile.role.lower() == "client":
-        #         updated = Client.objects.filter(email__iexact=user.email).update(
-        #             first_name=user.first_name,
-        #             last_name=user.last_name,
-        #             contact_number=user.phone,
-        #             address=user.current_address,
-        #             country=user.country,
-        #             modified_by=request.user,
-        #             modified_at=timezone.now(),
-        #         )
-        #         if not updated:
-        #             raise ValidationError({"detail": "Client record does not exist for this user."})
         serializer.is_valid(raise_exception=True)
-        user=serializer.save(modified_by=request.user)
+        user=serializer.save(modified_by=request.user, modified_at=timezone.now())
         return Response(UserSerializer(user, context={"request":request}).data)
 
     # def delete(self,request, id):
@@ -567,7 +549,7 @@ class ClientListCreateView(APIView):
     def post(self,request):
         serializer= ClientSerializer(data= request.data, context={"request":request})
         serializer.is_valid(raise_exception=True)
-        serializer.save(created_by= request.user, modified_by=request.user)
+        serializer.save(created_by= request.user)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     def patch(self, request):
@@ -619,7 +601,7 @@ class ClientDetailView(APIView):
             client, data= request.data, partial= partial,context={"request":request}
         )
         serializer.is_valid(raise_exception=True)
-        serializer.save(modified_by=request.user)
+        serializer.save(modified_by=request.user,modified_at= timezone.now())
         return Response(serializer.data)
 
     # def delete(self,request,id):
@@ -1114,6 +1096,12 @@ class ProjectListCreateView(APIView):
         return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
+        if (
+            request.user.profile is None or
+            request.user.profile.role.lower() not in ["admin", "super admin"]
+        ):
+            return Response({"detail": "Only Admin and Super Admin can create projects."},status=status.HTTP_403_FORBIDDEN)
+        
         serializer= ProjectSerializer(data= request.data, context={"request":request})
         serializer.is_valid(raise_exception=True)
 
@@ -1125,7 +1113,7 @@ class ProjectListCreateView(APIView):
             file_serializers.append(file_serializer)
 
         with transaction.atomic():
-            project= serializer.save(created_by= request.user, modified_by= request.user)
+            project= serializer.save(created_by= request.user)
             for file_serializer in file_serializers:
                 f= file_serializer.validated_data['file']
                 file_serializer.save(project=project, file_name= f.name)
@@ -1134,6 +1122,7 @@ class ProjectListCreateView(APIView):
             transaction.on_commit(lambda: send_client_notification(project))
             transaction.on_commit(lambda: send_manager_notification(project))
         return Response(ProjectSerializer(project, context={"request": request}).data, status=status.HTTP_201_CREATED)
+    
     def patch(self, request):
         raw = request.query_params.get("ids", "") + "," + str( request.data.get("ids", "")).strip("[]")
         ids = {int(x) for x in raw.replace(" ", "").split(",")if x.isdigit()}
@@ -1220,7 +1209,7 @@ class ProjectDetailView(APIView):
             file_serializers.append(file_serializer)
 
         with transaction.atomic():
-            serializer.save(modified_by= request.user)            
+            serializer.save(modified_by= request.user,modified_at=timezone.now())            
             for file_serializer in file_serializers:
                 f= file_serializer.validated_data["file"]
                 file_serializer.save(project=project,file_name= f.name)        
@@ -1486,10 +1475,21 @@ class ProjectTaskListCreateView(APIView):
                 )
             tasks = tasks.filter(task_complete_date__lte=date_value)
 
-        tasks = tasks.filter(
-            Q(project__user_client=request.user) |
-            Q(project__manager=request.user)
-        )
+        role = request.user.profile.role.lower() if ( request.user.profile and request.user.profile.role) else ""
+
+        if role in ["super admin", "admin"]:
+            pass
+
+        elif role in ["manager", "team leader"]:
+            tasks = tasks.filter(
+                Q(assign_by=request.user) |Q(assign_to=request.user) |Q(project__manager=request.user))
+
+        elif role == "client":
+            tasks = tasks.filter(project__user_client=request.user)
+
+        else:
+            tasks = tasks.filter(assign_to=request.user)
+        # tasks = tasks.filter(Q(project__user_client=request.user) |Q(project__manager=request.user))
 
         paginator = Pagination()
         page = paginator.paginate_queryset(tasks, request, view=self)
@@ -1497,34 +1497,18 @@ class ProjectTaskListCreateView(APIView):
         return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
+        role = request.user.profile.role.lower() if (request.user.profile and request.user.profile.role) else ""
+        if role not in ["super admin", "admin", "manager", "team leader"]:
+            return Response(
+                {"detail": "You do not have permission to create tasks."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        
         serializer = ProjectTaskSerializer(data=request.data,context={"request": request})
         serializer.is_valid(raise_exception=True)
-
-        task = serializer.save(created_by=request.user,modified_by=request.user)
-
-        return Response(
-            ProjectTaskSerializer(task,context={"request": request}).data,status=status.HTTP_201_CREATED)
-    def patch(self, request):
-        raw = request.query_params.get("ids", "") + "," + str(request.data.get("ids", "")).strip("[]")
-        ids = {int(x) for x in raw.replace(" ", "").split(",")if x.isdigit()}
-
-        if not ids:
-            return Response( {"detail": "Please provide task ids to delete."},status=status.HTTP_400_BAD_REQUEST)
-        tasks = ProjectTask.objects.filter(pk__in=ids,is_deleted=False)
-
-        deleted_ids = list(tasks.values_list("id", flat=True))
-
-        if not deleted_ids:
-            return Response({"detail": "No active task found for given ids."},status=status.HTTP_400_BAD_REQUEST)
-
-        tasks.update(
-            is_deleted=True,
-            modified_by=request.user,
-            modified_at=timezone.now()
-        )
-
-        return Response({"detail": "Tasks deleted successfully."},status=status.HTTP_200_OK)
-
+        task = serializer.save(created_by=request.user)
+        return Response(ProjectTaskSerializer(task,context={"request": request}).data,status=status.HTTP_201_CREATED)
+    
 
 class ProjectTaskDetailView(APIView):
     permission_classes = [IsAuthenticated]
@@ -1534,10 +1518,27 @@ class ProjectTaskDetailView(APIView):
 
     def get(self, request, id):
         task = self.get_object(id)
-        if (task.project is None or
-            (task.project.user_client_id != request.user.id and
-            task.project.manager_id != request.user.id)):
-            return Response({"detail": "You do not have permission to access this task."},status=status.HTTP_403_FORBIDDEN)
+        role = request.user.profile.role.lower() if (
+            request.user.profile and request.user.profile.role
+        ) else ""
+
+        if role in ["super admin", "admin"]:
+            pass
+
+        elif role in ["manager", "team leader"]:
+            if (
+                task.assign_by_id != request.user.id and
+                task.assign_to_id != request.user.id and
+                (task.project is None or task.project.manager_id != request.user.id)
+            ):
+                return Response({"detail": "You do not have permission to access this task."},status=status.HTTP_403_FORBIDDEN)
+
+        elif role == "client":
+            if task.project is None or task.project.user_client_id != request.user.id:
+                return Response({"detail": "You do not have permission to access this task."},status=status.HTTP_403_FORBIDDEN)
+
+        elif task.assign_to_id != request.user.id:
+            return Response({"detail": "You do not have permission to access this task."}, status=status.HTTP_403_FORBIDDEN)
         
         serializer = ProjectTaskSerializer(task,context={"request": request})
         return Response(serializer.data)
@@ -1546,13 +1547,40 @@ class ProjectTaskDetailView(APIView):
         return self._update(request, id, partial=False)
 
     def patch(self, request, id):
+        task = self.get_object(id)
+
+        if request.data.get("is_deleted") is True:
+            role = request.user.profile.role.lower() if (request.user.profile and request.user.profile.role) else ""
+
+            if role not in ["super admin", "admin", "manager", "team leader"]:
+                return Response({"detail": "You do not have permission to delete tasks."},status=status.HTTP_403_FORBIDDEN)
+
+            if role not in ["super admin", "admin"] and task.created_by_id != request.user.id:
+                return Response({"detail": "You can only delete tasks created by you."},status=status.HTTP_403_FORBIDDEN)
+
+            task.is_deleted = True
+            task.modified_by = request.user
+            task.modified_at = timezone.now()
+            task.save(update_fields=["is_deleted", "modified_by", "modified_at"])
+            
+            return Response({"detail": "Task deleted successfully."},status=status.HTTP_200_OK)
         return self._update(request, id, partial=True)
 
     def _update(self, request, id, partial):
         task = self.get_object(id)
+        role = request.user.profile.role.lower() if (
+            request.user.profile and request.user.profile.role
+        ) else ""
+
+        if role not in ["super admin", "admin", "manager", "team leader"]:
+            return Response({"detail": "You do not have permission to update tasks."},status=status.HTTP_403_FORBIDDEN)
+
+        if role not in ["super admin", "admin"] and task.created_by_id != request.user.id:
+            return Response({"detail": "You can only update tasks created by you."}, status=status.HTTP_403_FORBIDDEN)
+        
         serializer = ProjectTaskSerializer(task,data=request.data,partial=partial,context={"request": request})
         serializer.is_valid(raise_exception=True)
-        task = serializer.save(modified_by=request.user)
+        task = serializer.save(modified_by=request.user, modified_at=timezone.now())
         return Response(
             ProjectTaskSerializer(task,context={"request": request}).data)
 
@@ -1563,26 +1591,20 @@ class TaskCommentView(APIView):
 
     def get(self, request, comment_id=None):
         task = get_object_or_404(ProjectTask,pk=project_task_id)
+        role = request.user.profile.role.lower() if request.user.profile else ""
         
         project_task_id = request.query_params.get("project_task")
         if not project_task_id:
-            return Response(
-                {"project_task": "project_task is required."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({"project_task": "project_task is required."},status=status.HTTP_400_BAD_REQUEST)
         if not project_task_id.isdigit():
-            return Response(
-                {"project_task": "Enter a valid project task ID."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({"project_task": "Enter a valid project task ID."},status=status.HTTP_400_BAD_REQUEST)
 
         if task.is_deleted:
             return Response({"detail": "Cannot access comments of a deleted task."},status=status.HTTP_400_BAD_REQUEST)
 
         if (
-            request.user != task.assign_by and
-            request.user != task.assign_to and
-            (task.project is None or task.project.user_client_id != request.user.id)
+            role not in ["admin", "super admin"] and
+            request.user not in [task.assign_by, task.assign_to]
         ):
             return Response({"detail":"You do not have permission to view these comments."},status=status.HTTP_403_FORBIDDEN)
 
@@ -1598,12 +1620,11 @@ class TaskCommentView(APIView):
             many=True,
             context={"request": request}
         )
-
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-    # POST: Create a comment
     def post(self, request, comment_id=None):
         project_task_id = request.data.get("project_task")
+        role = request.user.profile.role.lower() if request.user.profile else ""
 
         if not project_task_id:
             return Response({"project_task": "project_task is required."},status=status.HTTP_400_BAD_REQUEST)
@@ -1612,154 +1633,70 @@ class TaskCommentView(APIView):
         
         task = get_object_or_404( ProjectTask,pk=project_task_id)
         if task.is_deleted:
-            return Response(
-                {"detail": "Cannot comment on a deleted task."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({"detail": "Cannot comment on a deleted task."},status=status.HTTP_400_BAD_REQUEST)
 
-        if request.user not in [task.assign_by, task.assign_to]:
-            return Response(
-                {"detail": "Only assigned users can comment on this task."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
+        if (
+            role not in ["admin", "super admin"] and
+            request.user not in [task.assign_by, task.assign_to]
+        ):
+            return Response({"detail": "You do not have permission to comment on this task."},status=status.HTTP_403_FORBIDDEN)
         serializer = TaskCommentSerializer(
             data=request.data,
-            context={"request": request}
-        )
-
+            context={"request": request})
         serializer.is_valid(raise_exception=True)
         comment = serializer.save(task=task, user=request.user)
-
         return Response(
-            TaskCommentSerializer(
-                comment,
-                context={"request": request}
-            ).data,
-            status=status.HTTP_201_CREATED
-        )
+            TaskCommentSerializer(comment,context={"request": request}).data,status=status.HTTP_201_CREATED)
 
-    # PATCH: Update own comment
     def patch(self, request, comment_id=None):
-        if comment_id is None:
-            return Response(
-                {"comment_id": "Comment ID is required in URL."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        role = request.user.profile.role.lower() if request.user.profile else ""
 
+        if comment_id is None:
+            return Response({"comment_id": "Comment ID is required in URL."},status=status.HTTP_400_BAD_REQUEST)
         comment = get_object_or_404(
             TaskComment.objects.select_related(
                 'task',
                 'task__project',
-                'user'
-            ),
-            pk=comment_id
-        )
+                'user'),
+                pk=comment_id)
 
         task = comment.task
-
         if task is None or task.is_deleted:
-            return Response(
-                {"detail": "Cannot update comments of a deleted task."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({"detail": "Cannot update comments of a deleted task."},status=status.HTTP_400_BAD_REQUEST)
 
-        if request.user not in [task.assign_by, task.assign_to]:
-            return Response(
-                {"detail": "Only assigned users can update comments."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-        if comment.user != request.user:
-            return Response(
-                {"detail": "You can only update your own comment."},
-                status=status.HTTP_403_FORBIDDEN
-            )
+        if (
+            role not in ["admin", "super admin"] and
+            request.user not in [task.assign_by, task.assign_to]
+        ):
+            return Response({"detail": "You do not have permission to update comments."},status=status.HTTP_403_FORBIDDEN)
+        # if comment.user != request.user:
+        #     return Response({"detail": "You can only update your own comment."},status=status.HTTP_403_FORBIDDEN)
         if str(request.data.get("project_task")) != str(task.id):
-            return Response(
-                {"project_task": "This comment does not belong to the provided project task."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({"project_task": "This comment does not belong to the provided project task."},status=status.HTTP_400_BAD_REQUEST)
 
-        serializer = TaskCommentSerializer(
-            comment,
-            data={"comment": request.data.get("comment")},
-            partial=True,
-            context={"request": request}
-        )
-
+        serializer = TaskCommentSerializer(comment,data={"comment": request.data.get("comment")},partial=True,context={"request": request})
         serializer.is_valid(raise_exception=True)
         comment = serializer.save()
+        return Response(TaskCommentSerializer(comment,context={"request": request}).data,status=status.HTTP_200_OK)
 
-        return Response(
-            TaskCommentSerializer(
-                comment,
-                context={"request": request}
-            ).data,
-            status=status.HTTP_200_OK
-        )
-
-    # DELETE: Delete a comment
     def delete(self, request, comment_id=None):
-        if comment_id is None:
-            return Response(
-                {"comment_id": "Comment ID is required in URL."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        role = request.user.profile.role.lower() if request.user.profile else ""
 
-        comment = get_object_or_404(
-            TaskComment.objects.select_related('task'),
-            pk=comment_id
-        )
+        if comment_id is None:
+            return Response({"comment_id": "Comment ID is required in URL."},status=status.HTTP_400_BAD_REQUEST)
+        comment = get_object_or_404(TaskComment.objects.select_related('task'),pk=comment_id)
 
         task = comment.task
-
         if task is None or task.is_deleted:
-            return Response(
-                {"detail": "Cannot delete comments of a deleted task."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if request.user not in [task.assign_by, task.assign_to]:
-            return Response(
-                {"detail": "Only assigned users can delete comments."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
+            return Response({"detail": "Cannot delete comments of a deleted task."},status=status.HTTP_400_BAD_REQUEST)
+        
+        if (
+            role not in ["admin", "super admin"] and
+            request.user not in [task.assign_by, task.assign_to]
+        ):
+            return Response({"detail": "You do not have permission to delete comments."},status=status.HTTP_403_FORBIDDEN)
         comment.delete()
-
-        return Response(
-            {"detail": "Comment deleted successfully."},
-            status=status.HTTP_200_OK
-        )
-
-# class TaskCommentCreateView(APIView):
-#     permission_classes = [IsAuthenticated]
-
-#     def post(self, request, id):
-#         task = get_object_or_404(ProjectTask,pk=id)
-
-#         if task.is_deleted:
-#             return Response({"detail": "Cannot comment on a deleted task."},status=status.HTTP_400_BAD_REQUEST)
-
-#         if request.user not in [task.assign_by,task.assign_to]:
-#             return Response({"detail":"Only assigned users can comment on this task."},status=status.HTTP_403_FORBIDDEN)
-
-#         serializer = TaskCommentSerializer(data=request.data,context={"request": request})
-#         serializer.is_valid(raise_exception=True)
-#         comment = serializer.save(task=task,user=request.user)
-
-#         return Response(TaskCommentSerializer(comment,context={"request": request}).data,status=status.HTTP_201_CREATED)
-
-
-# class TaskCommentDeleteView(APIView):
-#     permission_classes = [IsAuthenticated]
-#     def delete(self, request, id, comment_id):
-#         task = get_object_or_404(ProjectTask,pk=id,is_deleted=False)
-#         comment = get_object_or_404(TaskComment,pk=comment_id,task=task)
-#         if request.user not in [task.assign_by,task.assign_to]:
-#             return Response({"detail":"Only assigned users can delete comments."},status=status.HTTP_403_FORBIDDEN)
-#         comment.delete()
-#         return Response({"detail": "Comment deleted successfully."},status=status.HTTP_200_OK)
+        return Response({"detail": "Comment deleted successfully."},status=status.HTTP_200_OK)
 
 
 # USER RESTORE

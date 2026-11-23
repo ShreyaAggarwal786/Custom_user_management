@@ -83,7 +83,8 @@ class UserSerializer(serializers.ModelSerializer):
         if obj.profile is None:
             return None
         return {"id":obj.profile.id, 
-                "role": obj.profile.role}
+                "role": obj.profile.role,
+                "is_default":obj.profile.is_default}
 
     def get_created_by(self, obj):
         user= obj.created_by
@@ -93,7 +94,8 @@ class UserSerializer(serializers.ModelSerializer):
         if user.profile:
             profile={
                 "id": user.profile.id,
-                "role":user.profile.role
+                "role":user.profile.role,
+                "is_default":obj.profile.is_default
             }
         return {
             "id":user.id,
@@ -110,7 +112,8 @@ class UserSerializer(serializers.ModelSerializer):
         if user.profile:
             profile={
                 "id": user.profile.id,
-                "role":user.profile.role
+                "role":user.profile.role,
+                "is_default":obj.profile.is_default
             }
         return {
             "id":user.id,
@@ -119,6 +122,13 @@ class UserSerializer(serializers.ModelSerializer):
             "email": user.email,
             "profile":profile
         }
+    
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.modified_at is None:
+            data.pop('modified_by', None)
+            data.pop('modified_at', None)
+        return data
     
     
 
@@ -272,12 +282,13 @@ class ClientSerializer(serializers.ModelSerializer):
             if attrs["email"] != (self.instance.email or "").lower():
                 raise serializers.ValidationError({"email": "Email cannot be updated."})
         return attrs
+    
     def get_created_by(self, obj):
         if obj.created_by is None:
             return None
         profile= None
         if obj.created_by.profile is not None:
-            profile= {"id": obj.created_by.profile.id, "role": obj.created_by.profile.role}
+            profile= {"id": obj.created_by.profile.id, "role": obj.created_by.profile.role,"is_default":obj.created_by.profile.is_default}
         return {"id": obj.created_by.id, "first_name": obj.created_by.first_name, "last_name": obj.created_by.last_name, "email": obj.created_by.email,"profile":profile}
 
     def get_modified_by(self, obj):
@@ -286,9 +297,15 @@ class ClientSerializer(serializers.ModelSerializer):
             return None
         profile= None
         if u.profile is not None:
-            profile= {"id": u.profile.id, "role": u.profile.role}
-        
+            profile= {"id": u.profile.id, "role": u.profile.role,"is_default":u.profile.is_default}
         return {"id": u.id, "first_name": u.first_name, "last_name": u.last_name, "email": u.email,"profile": profile}
+    
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.modified_at is None:
+            data.pop('modified_by', None)
+            data.pop('modified_at', None)
+        return data
 
 
 # Project Type Serializer
@@ -364,14 +381,14 @@ class ProjectSerializer(serializers.ModelSerializer):
     project_type = serializers.PrimaryKeyRelatedField(
         queryset=Project_Type.objects.all(),
         required=False,
-        allow_null=True,
-        error_messages={"does_not_exist": "Project type does not exist.", "incorrect_type": "Project type must be a valid ID.","null":"Project Type is required."}
+        allow_null=False,
+        error_messages={"does_not_exist": "Project type does not exist.", "incorrect_type": "Project type must be a valid ID.","null":"Project Type cannot be null."}
     )
     project_status = serializers.PrimaryKeyRelatedField(
         queryset=Project_Status.objects.all(),
         required=False,
-        allow_null=True,
-        error_messages={ "does_not_exist": "Project status does not exist.", "incorrect_type": "Project status must be a valid ID.","null":"Project Status is required."}
+        allow_null=False,
+        error_messages={ "does_not_exist": "Project status does not exist.", "incorrect_type": "Project status must be a valid ID.","null":"Project Status cannot be null."}
     )
     created_by = serializers.SerializerMethodField()
     modified_by = serializers.SerializerMethodField()
@@ -400,7 +417,7 @@ class ProjectSerializer(serializers.ModelSerializer):
         if unknown_fields:
             raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
         
-        required_fields= ['project_title','project_type','project_status','manager']
+        required_fields= ['project_title','manager']
         for field in required_fields:
             if self.partial and field not in attrs:
                 continue
@@ -409,6 +426,21 @@ class ProjectSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({field: f'{field} is required.'})
             if field == 'project_title' and not value.strip():
                 raise serializers.ValidationError({field: f'{field} is required.'})
+
+        if self.instance is None:
+            if 'project_type' not in attrs:
+                default_project_type = Project_Type.objects.filter(is_default=True).first()
+
+                if default_project_type is None:
+                    raise serializers.ValidationError({'project_type': 'No default project type is configured.'})
+                attrs['project_type'] = default_project_type
+
+            if 'project_status' not in attrs:
+                default_project_status = Project_Status.objects.filter(is_default=True).first()
+
+                if default_project_status is None:
+                    raise serializers.ValidationError({'project_status': 'No default project status is configured.'})
+                attrs['project_status'] = default_project_status
         
         client = attrs.get('client')
         user_client = attrs.get('user_client')
@@ -467,24 +499,33 @@ class ProjectSerializer(serializers.ModelSerializer):
             data['client'] = None
 
         if instance.user_client:
+            profile = instance.user_client.profile
             data['user_client'] = {
                 "id": instance.user_client.id,
                 "first_name": instance.user_client.first_name,
                 "last_name": instance.user_client.last_name,
                 "email": instance.user_client.email,
-                "profile": instance.user_client.profile.role
+                "profile":{
+                    "id":profile.id, 
+                    "role":profile.role,
+                    "is_default":profile.is_default
+                } if profile else None
             }
         else:
             data['user_client'] = None
 
         if instance.manager:
+            profile= instance.manager.profile
             data['manager'] = {
                 "id": instance.manager.id,
                 "first_name": instance.manager.first_name,
                 "last_name": instance.manager.last_name,
                 "email": instance.manager.email,
-                "profile": instance.manager.profile.role 
-                
+                "profile": {
+                    "id":profile.id,
+                    "role":profile.role,
+                    "is_default":profile.is_default
+                }if profile else None
             }
         else:
             data['manager'] = None
@@ -506,6 +547,9 @@ class ProjectSerializer(serializers.ModelSerializer):
             }
         else:
             data['project_status'] = None
+        if instance.modified_at is None:
+            data.pop('modified_by', None)
+            data.pop('modified_at', None)
 
         return data
     
@@ -514,7 +558,7 @@ class ProjectSerializer(serializers.ModelSerializer):
             return None
         profile= None
         if obj.created_by.profile is not None:
-            profile= {"id": obj.created_by.profile.id, "role": obj.created_by.profile.role}
+            profile= {"id": obj.created_by.profile.id, "role": obj.created_by.profile.role,"is_default":obj.created_by.profile.is_default}
         return {"id": obj.created_by.id, "first_name": obj.created_by.first_name, "last_name": obj.created_by.last_name, "email": obj.created_by.email,"profile":profile}
     
     def get_modified_by(self, obj):
@@ -523,7 +567,7 @@ class ProjectSerializer(serializers.ModelSerializer):
             return None        
         profile= None
         if u.profile is not None:
-            profile={"id": u.profile.id, "role": u.profile.role}
+            profile={"id": u.profile.id, "role": u.profile.role,"is_default":u.profile.is_default}
 
         return {"id": u.id, "first_name": u.first_name, "last_name": u.last_name, "email": u.email, "profile":profile}
 
@@ -608,11 +652,11 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
     task_status = serializers.PrimaryKeyRelatedField(
         queryset=Task_Status.objects.all(),
         required=False,
-        allow_null=True,
+        allow_null=False,
         error_messages={
             "does_not_exist": "Task status does not exist.",
             "incorrect_type": "Task status must be a valid ID.",
-            "null": "Task Status is required."}
+            "null": "Task Status cannot be null."}
     )
     comments = serializers.SerializerMethodField()
 
@@ -642,16 +686,19 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
             data['project'] = {
                 'id': project.id,
                 'project_title': project.project_title,
+
                 'project_type': {
                     'id': project.project_type.id,
                     'project_type': project.project_type.project_type,
                     'is_default': project.project_type.is_default
                 }if project.project_type else None,
+
                 'project_status': {
                     'id': project.project_status.id,
                     'project_status': project.project_status.project_status,
                     'is_default': project.project_status.is_default
                 } if project.project_status else None,
+
                 'start_date': project.start_date,
                 'date_of_completion': project.date_of_completion,              
             }
@@ -672,7 +719,7 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
             else:
                 profile = None
                 if u.profile is not None:
-                    profile = {'id': u.profile.id, 'role': u.profile.role}
+                    profile = {'id': u.profile.id, 'role': u.profile.role,'is_default':u.profile.is_default}
                 data[field] = {
                     'id': u.id,
                     'email': u.email,
@@ -680,6 +727,9 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
                     'last_name': u.last_name,
                     'profile': profile,
                 }
+            if instance.modified_at is None:
+                data.pop('modified_by', None)
+                data.pop('modified_at', None)
         return data
 
     def get_comments(self, obj):
@@ -693,7 +743,7 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
         if unknown_fields:
             raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
         
-        required_fields = ['project', 'assign_by', 'assign_to', 'title','task_status']
+        required_fields = ['project', 'assign_by', 'assign_to', 'title']
         for field in required_fields:
             if self.partial and field not in attrs:
                 continue
@@ -704,7 +754,14 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
 
             if field == 'title' and not value.strip():
                 raise serializers.ValidationError({field: "title is required."})
-            
+        
+        if self.instance is None and 'task_status' not in attrs:
+            default_task_status = Task_Status.objects.filter(is_default=True).first()
+
+            if default_task_status is None:
+                raise serializers.ValidationError({'task_status': 'No default task status is configured.'})
+            attrs['task_status'] = default_task_status
+
         assign_by = attrs.get('assign_by',self.instance.assign_by if self.instance else None)
         if assign_by is not None:
             if assign_by.status != 'active':
@@ -762,7 +819,6 @@ class TaskCommentSerializer(serializers.ModelSerializer):
             data['project_task'] = None
         else:
             project = task.project
-            task_status = task.task_status
 
             data['project_task'] = {
                 'id': task.id,

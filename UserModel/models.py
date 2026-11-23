@@ -18,7 +18,7 @@ class BaseModel(models.Model):
         related_name= "%(class)s_modified",
         null=True,blank=True
     )
-    modified_at= models.DateTimeField(auto_now=True,blank=True,null=True)
+    modified_at= models.DateTimeField(blank=True,null=True)
 
     class Meta:
         abstract=True
