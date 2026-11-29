@@ -1,6 +1,11 @@
 $kind: http-request
-url: " http://127.0.0.1:8000/api/project/1/"
-method: DELETE
+url: " http://127.0.0.1:8000/api/project/34/"
+method: PATCH
+body:
+  type: json
+  content: ""
 auth:
-  type: noauth
+  type: bearer
+  credentials:
+    token: "{{json_web_token_1cpa}}"
 order: 6000

@@ -165,7 +165,7 @@ class Project(BaseModel):
     def __str__(self):
         return self.project_title or f" Project.{self.pk}"
 
-class ProjectAttachement(models.Model):
+class ProjectAttachement(BaseModel):
     project= models.ForeignKey(
         'Project',
         on_delete= models.PROTECT,
@@ -180,6 +180,37 @@ class ProjectAttachement(models.Model):
 
     def __str__(self):
         return self.file_name or f"Attachement.{self.pk}"
+
+
+class ProjectMapping(BaseModel):
+    project = models.ForeignKey(
+        'Project',
+        on_delete=models.PROTECT,
+        related_name='team_leader_mappings',
+        null=True, blank=True
+    )
+
+    team_leader = models.ForeignKey(
+        'User',
+        on_delete=models.PROTECT,
+        related_name='mapped_projects',
+        null=True, blank=True
+    )
+
+    assigned_at = models.DateTimeField(auto_now_add=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['project'],
+                condition=models.Q(is_active=True),
+                name='unique_active_team_leader'
+            )]
+    def __str__(self):
+        return f"{self.project} - {self.team_leader}"
+
 
 class Task_Status(models.Model):
     status= models.CharField(max_length=50)

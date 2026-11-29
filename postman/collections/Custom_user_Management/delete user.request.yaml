@@ -1,10 +1,12 @@
 $kind: http-request
-url: http://127.0.0.1:8000/api/users/12/
-method: DELETE
+url: http://127.0.0.1:8000/api/users/14/
+method: PATCH
 body:
   type: json
-  content: '{"email": "testuse@example.com"}'
+  content: ""
 auth:
-  type: noauth
+  type: bearer
+  credentials:
+    token: "{{json_web_token_07w1}}"
 examples: .resources/delete user.resources/examples
 order: 6705

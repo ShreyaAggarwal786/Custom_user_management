@@ -1,4 +1,5 @@
 $kind: http-request
+name: soft-delete
 url: " http://127.0.0.1:8000/api/project/14/"
 method: DELETE
 body:
