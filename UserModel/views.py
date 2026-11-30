@@ -23,7 +23,7 @@ from .serializers import(
     ProjectTypeSerializer,ProjectStatusSerializer,TaskStatusSerializer, ProjectTaskSerializer,TaskCommentSerializer,
 )
 
-from .utils import(PASSWORD_RESET, VERIFY, send_otp, send_welcome_email, verify_otp,)
+from .utils import(PASSWORD_RESET, VERIFY, send_otp, send_welcome_email, verify_otp,get_user_role,is_super_admin_related_user,admin_cannot_access_user,)
 
 
 class Pagination(PageNumberPagination):
@@ -37,14 +37,22 @@ class UserListCreateView(APIView):
 
     def get(self,request):
         users=User.objects.order_by('id')
-        has_admin_access=(
-            request.user.profile is not None and 
-            request.user.profile.role.lower() in['super admin','admin']
-        )
-        if not has_admin_access:
-            users= users.filter(id=request.user.id)
+        role = get_user_role(request.user)
 
-       
+        if role == "admin":
+            users = users.exclude(profile__role__iexact="Super Admin").exclude(
+                created_by__profile__role__iexact="Super Admin")
+
+        elif role != "super admin":
+            users = users.filter(id=request.user.id)
+
+        # has_admin_access=(
+        #     request.user.profile is not None and 
+        #     request.user.profile.role.lower() in['super admin','admin']
+        # )
+        # if not has_admin_access:
+        #     users= users.filter(id=request.user.id)
+
         search = request.query_params.get("search", "").strip()
         if search:
             for word in search.split():
@@ -119,12 +127,18 @@ class UserListCreateView(APIView):
         return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
-        if (
-            request.user.profile is None or
-            request.user.profile.role.lower() not in ["super admin", "admin"]):
+        role = get_user_role(request.user)
+
+        if role not in ["super admin", "admin"]:
             return Response({"detail": "Only Super Admin and Admin can create users."},status=status.HTTP_403_FORBIDDEN)
         serializer= UserCreateSerializer(data= request.data, context={"request":request})
         serializer.is_valid(raise_exception=True)
+        if role == "admin":
+            selected_profile = serializer.validated_data.get("profile")
+
+            if selected_profile and selected_profile.role.lower() == "super admin":
+                return Response({"profile": "Admin cannot create a Super Admin user."}, status=status.HTTP_403_FORBIDDEN)
+        
         with transaction.atomic():
             user= serializer.save(created_by=request.user)
 
@@ -134,33 +148,7 @@ class UserListCreateView(APIView):
             print("Welcome email failed")
         return Response((UserSerializer(user, context={"request":request})).data, status=status.HTTP_201_CREATED)
     
-    # def patch(self, request):
-    #     if (
-    #         request.user.profile is None or
-    #         request.user.profile.role.lower() not in ["super admin", "admin"]):
-    #         return Response({"detail": "Only Super Admin and Admin can delete users."}, status=status.HTTP_403_FORBIDDEN)
-
-    #     raw= request.query_params.get("ids","") + "," + str(request.data.get("ids","")).strip("[]")
-    #     ids= {int(x) for x in raw.replace(" ","").split(",") if x.isdigit()}
-    #     if not ids:
-    #         return Response({"detail": "Please provide user ids to delete."}, status=status.HTTP_400_BAD_REQUEST)
-
-    #     users= User.objects.filter(pk__in=ids).exclude(status=User.Status.INACTIVE)
-    #     deleted= list(users.values_list("id", flat=True))
-    #     if not deleted:
-    #         return Response({"detail": "No active user found for given ids."}, status=status.HTTP_400_BAD_REQUEST)
-
-    #     client_emails= list(users.filter(profile__role__iexact="client").values_list("email", flat=True))
-    #     with transaction.atomic():
-    #         users.update(status=User.Status.INACTIVE, modified_by=request.user, modified_at=timezone.now())
-    #         for email in client_emails:
-    #             Client.objects.filter(email__iexact=email).update(
-    #                 status=Client.Status.INACTIVE,
-    #                 modified_by=request.user,
-    #                 modified_at=timezone.now(),
-    #             )
-    #     return Response({"details": "users deleted successfully."},status=status.HTTP_200_OK)
-
+    
 class UserDetailView(APIView):
     permission_classes=[IsAuthenticated]
 
@@ -169,6 +157,9 @@ class UserDetailView(APIView):
 
     def get(self,request,id):
         user= self.get_object(id)
+        if admin_cannot_access_user(request, user):
+            return Response({"detail": "Admin cannot access Super Admin data."},status=status.HTTP_403_FORBIDDEN)
+        
         has_admin_access=(
             request.user.profile is not None and
             request.user.profile.role.lower() in ['super admin','admin']
@@ -192,6 +183,9 @@ class UserDetailView(APIView):
             ):
                 return Response({"detail": "Only Super Admin and Admin can delete users."}, status=status.HTTP_403_FORBIDDEN)
             user = self.get_object(id)
+            if admin_cannot_access_user(request, user):
+                return Response({"detail": "Admin cannot access Super Admin data."},status=status.HTTP_403_FORBIDDEN)
+            
             if user.status == User.Status.INACTIVE:
                 return Response({"detail": "User is already deleted."},status=status.HTTP_400_BAD_REQUEST)
             user.status = User.Status.INACTIVE
@@ -203,6 +197,9 @@ class UserDetailView(APIView):
 
     def _update(self, request, id, partial):
         user = self.get_object(id)
+        if admin_cannot_access_user(request, user):
+            return Response({"detail": "Admin cannot access Super Admin data."},status=status.HTTP_403_FORBIDDEN)
+            
         has_admin_access=(
             request.user.profile is not None and 
             request.user.profile.role.lower() in['super admin','admin']
@@ -216,6 +213,12 @@ class UserDetailView(APIView):
         serializer= UserUpdateSerializer(
             user, data=request.data, partial=partial, context={"request": request})
         serializer.is_valid(raise_exception=True)
+        if get_user_role(request.user) == "admin":
+            selected_profile = serializer.validated_data.get("profile")
+
+            if selected_profile and selected_profile.role.lower() == "super admin":
+                return Response({"profile": "Admin cannot assign the Super Admin role."},status=status.HTTP_403_FORBIDDEN)
+        
         user=serializer.save(modified_by=request.user, modified_at=timezone.now())
         return Response(UserSerializer(user, context={"request":request}).data)
 
@@ -269,9 +272,14 @@ class ProfileListCreateView(APIView):
             if profile is None:
                 return Response({"profile": "Profile does not exist."},
                                 status=status.HTTP_404_NOT_FOUND)
-
-            users = (User.objects.filter(profile=profile)
-                     .order_by("id").values("id", "email"))
+            
+            users = User.objects.filter(profile=profile)
+            if request.user.is_authenticated and get_user_role(request.user) == "admin":
+                users = users.exclude(
+                    profile__role__iexact="Super Admin").exclude(
+                    created_by__profile__role__iexact="Super Admin")
+                
+            users = (users.order_by("id").values("id", "email"))
             return Response(list(users))
 
 
@@ -1201,14 +1209,10 @@ class ProjectDetailView(APIView):
             return Response({"detail": "Project is deleted."}, status=status.HTTP_400_BAD_REQUEST)
 
         role = request.user.profile.role.lower() if request.user.profile else ""
-        if role not in ["admin", "super admin", "manager","team leader"]:
+        if role not in ["admin", "super admin", "manager"]:
             return Response({"detail": "You do not have permission to add attachments."},status=status.HTTP_403_FORBIDDEN)
         if role == "manager" and project.manager_id != request.user.id:
             return Response({"detail": "You can add attachments only to your assigned projects."},status=status.HTTP_403_FORBIDDEN)
-        if role == "team leader":
-            mapping_exists = ProjectMapping.objects.filter(project=project,team_leader=request.user,is_active=True).exists()
-            if not mapping_exists:
-                return Response({"detail": "You are not assigned to this project."},status=status.HTTP_403_FORBIDDEN)
         
         file_serializers=[]
         names=[]
@@ -1349,10 +1353,16 @@ class ProjectMappingListCreateView(APIView):
         if role == 'manager' and project.manager_id != request.user.id:
             return Response({"detail": "You can assign only your own projects."},status=status.HTTP_403_FORBIDDEN)
 
-        with transaction.atomic():
-            ProjectMapping.objects.filter(project=project,is_active=True).update(is_active=False)
-            serializer.save(created_by=request.user)
-        return Response(serializer.data,status=status.HTTP_201_CREATED)  
+        if ProjectMapping.objects.filter(project=project).exists():
+            return Response({"detail": "This project is already assigned. Update its existing mapping."},status=status.HTTP_400_BAD_REQUEST)
+
+        mapping = serializer.save(assigned_by=request.user)
+        return Response(ProjectMappingSerializer(mapping).data,status=status.HTTP_201_CREATED)
+
+        # with transaction.atomic():
+        #     ProjectMapping.objects.filter(project=project,is_active=True).update(is_active=False)
+        #     serializer.save(created_by=request.user)
+        # return Response(serializer.data,status=status.HTTP_201_CREATED)  
 
 class ProjectMappingDetailView(APIView):
     permission_classes = [IsAuthenticated]
@@ -1371,12 +1381,50 @@ class ProjectMappingDetailView(APIView):
             if mapping.project.manager_id != request.user.id:
                 return Response({"detail": "You do not have permission to view."},status=status.HTTP_403_FORBIDDEN)
         elif role == 'team leader':
-            if mapping.team_leader_id != request.user.id or not mapping.is_active:
+            if not mapping.team_leader.filter(id=request.user.id).exists():
                 return Response({"detail": "You do not have permission."},status=status.HTTP_403_FORBIDDEN)
         else:
             return Response({"detail": "You do not have permission to view."},status=status.HTTP_403_FORBIDDEN)
         serializer = ProjectMappingSerializer(mapping)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+    def put(self, request, mapping_id):
+        return self.update_mapping(request, mapping_id, partial=False)
+
+    def patch(self, request, mapping_id):
+        return self.update_mapping(request, mapping_id, partial=True)
+
+    def update_mapping(self, request, mapping_id, partial):
+        role = request.user.profile.role.lower()
+        mapping = self.get_object(mapping_id)
+
+        if role in ['admin', 'super admin']:
+            pass
+
+        elif role == 'manager':
+            if mapping.project.manager_id != request.user.id:
+                return Response({"detail": "You can update only your own project mapping."},status=status.HTTP_403_FORBIDDEN)
+
+        else:
+            return Response({"detail": "You do not have permission to update mapping."},status=status.HTTP_403_FORBIDDEN)
+
+        serializer = ProjectMappingSerializer(mapping,data=request.data,partial=partial)
+
+        serializer.is_valid(raise_exception=True)
+
+        project = serializer.validated_data.get('project', mapping.project)
+
+        if role == 'manager' and project.manager_id != request.user.id:
+            return Response({"detail": "You can assign only your own projects."},status=status.HTTP_403_FORBIDDEN)
+
+        if ProjectMapping.objects.filter(project=project).exclude(id=mapping.id).exists():
+            return Response({"detail": "This project already has a mapping."},status=status.HTTP_400_BAD_REQUEST)
+
+        mapping = serializer.save(modified_by=request.user,modified_at=timezone.now())
+
+        return Response(ProjectMappingSerializer(mapping).data,status=status.HTTP_200_OK)
+
 
     def delete(self, request, mapping_id):
         role = request.user.profile.role.lower()
@@ -1387,16 +1435,13 @@ class ProjectMappingDetailView(APIView):
 
         elif role == 'manager':
             if mapping.project.manager_id != request.user.id:
-                return Response({"detail": "You can deactivate only your own project."},status=status.HTTP_403_FORBIDDEN)
+                return Response({"detail": "You can delete only your own project."},status=status.HTTP_403_FORBIDDEN)
         else:
-            return Response({"detail": "You do not have permission to deactivate."},status=status.HTTP_403_FORBIDDEN)
-        if not mapping.is_active:
-            return Response({"detail": "Mapping is already inactive."},status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "You do not have permission to delete mapping."},status=status.HTTP_403_FORBIDDEN)
+        mapping.delete()
+        return Response({"detail": " project Mapping deleted successfully."},status=status.HTTP_200_OK)
 
-        mapping.is_active = False
-        mapping.modified_by = request.user
-        mapping.save()
-        return Response({"detail": "Project mapping deactivated successfully."},status=status.HTTP_200_OK)
+        
 
 # TASK STATUS
 DEFAULT_TASK_STATUSES = [
@@ -1618,9 +1663,15 @@ class ProjectTaskListCreateView(APIView):
             tasks = tasks.filter(
                 project__team_leader_mappings__team_leader=request.user,
                 project__team_leader_mappings__is_active=True,
-                project__is_deleted=False,
-                created_by=request.user
+                project__is_deleted=False
+            ).filter(
+               Q(created_by=request.user)|Q(assign_to= request.user)
             ).distinct()
+
+        elif role == "team leader":
+            tasks = tasks.filter(
+                Q(created_by=request.user) |Q(assign_to=request.user)).distinct()
+        
         elif role == "client":
             tasks = tasks.filter(project__user_client=request.user)
 
@@ -1669,6 +1720,13 @@ class ProjectTaskDetailView(APIView):
                 task.assign_by_id != request.user.id  
             ):
                 return Response({"detail": "You do not have permission to access this task."},status=status.HTTP_403_FORBIDDEN)
+        # elif role == "team leader":
+        #     if (
+        #         task.created_by_id != request.user.id and
+        #         task.assign_to_id != request.user.id
+        #     ):
+        #         return Response({"detail": "You do not have permission to access this task."},status=status.HTTP_403_FORBIDDEN)  
+      
         elif role == "team leader":
             mapping_exists = ProjectMapping.objects.filter(
                 project=task.project,
@@ -1676,7 +1734,7 @@ class ProjectTaskDetailView(APIView):
                 is_active=True
             ).exists()
 
-            if not mapping_exists or task.created_by_id != request.user.id:
+            if not mapping_exists or (task.created_by_id != request.user.id and task.assign_to_id != request.user.id):
                 return Response({"detail": "You do not have permission to access this task."},status=status.HTTP_403_FORBIDDEN)
         
         elif role == "client":

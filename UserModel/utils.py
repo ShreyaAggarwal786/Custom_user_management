@@ -1,7 +1,6 @@
 import hashlib
 import hmac
 import secrets
-# import logging
 from datetime import datetime, timedelta
 
 
@@ -13,7 +12,6 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from .models import User
-# logger= logging.getLogger(__name__)
 VERIFY= "verify"
 PASSWORD_RESET = "password_reset"
 
@@ -52,93 +50,12 @@ def _hash(user_id,purpose,code):
     ).hexdigest()
 
 
-
-# def send_otp(user,purpose):
-#     now= timezone.now()
-#     # window= timedelta(hours=OTP_LIMIT_WINDOW_HOURS)
-#     # blocked= False
-
-#     if purpose not in (VERIFY, PASSWORD_RESET):
-#         raise ValidationError("Invalid OTP purpose.")
-
-#     rate_limit_key= f"otp_rate_limit:{user.pk}"
-#     otp_key= f"otp:{purpose}:{user.pk}"
-
-#     rate_limit= cache.get(rate_limit_key)
-#     if rate_limit is None or now>= rate_limit["reset_at"]:
-#         rate_limit={
-#             "count":0,
-#             "reset_at": now+ timedelta(hours= settings.OTP_LIMIT_HOURS),}
-
-#     if rate_limit["count"]>=OTP_REQUEST_LIMIT:
-#         retry_time= timezone.localtime(rate_limit["reset_at"]).strftime("%d %b %y, %I:%M:%P")
-#         raise ValidationError({
-#             "detail":(
-#                 f"{OTP_LIMIT_MESSAGE }\n you can request a new OTP after{retry_time}."
-#             ) 
-#         })
-
-#     code= generate_code()
-
-#     ttl= settings.OTP_EXPIRY_MINUTES*60
-#     subject=("Your verification code" if purpose== VERIFY else "your password reset code")
-
-#     _mail(
-#         user, 
-#         subject,
-#         f"Your OTP is {code}."
-#         f"It expires in {settings.OTP_EXPIRY_MINUTES} minutes.",
-#     )
-
-#     cache.set(
-#         otp_key,{
-#             "hash": _hash(user.pk,purpose, code),
-#             "attempts":0,
-#             "expires_at": now+ timedelta(seconds=ttl),
-#         },
-#         timeout=ttl,
-#     )
-#     rate_limit["count"]+=1
-#     remaining_time= max(
-#         1, int((rate_limit["reset_at"]-now).total_seconds())+1,
-#     )
-#     cache.set(
-#         rate_limit_key,rate_limit, timeout=remaining_time,
-#     )
-
-# def verif_otp(user,code,purpose):
-#     now= timezone.now()
-
-#     if purpose not in (VERIFY, PASSWORD_RESET):
-#         raise ValidationError("Invalid otp purpose.")
-
-#     otp_key= f"otp:{purpose}:{user.pk}"
-#     data= cache.get(otp_key)
-
-#     if data is None or now>= data["expires_at"]:
-#         raise ValidationError("OTP has expired. Please request new one.")
-
-#     if data["attempts"] >=settings.OTP_MAX_ATTEMPTS:
-#         raise ValidationError("Too many incorrect attempts. Request a new OTP.")
-
-#     entered_hash= _hash(user.pk, purpose, code)
-#     if not hmac.compare_digest(data["hash"], entered_hash):
-#         data["attempts"] +=1
-#         remaining_time= max(1, int((data["expires_at"]-now).total_seconds()),)
-#         cache.set(otp_key,data, timeout=remaining_time,)
-#         raise ValidationError("Invalid OTP.")
-    
-#     cache.delete(otp_key)
-
-
-
 def send_otp(user,purpose):
 
     if purpose not in (VERIFY, PASSWORD_RESET):
         raise ValidationError("OTP is valid for OTP verification or password reset.")
     now= timezone.now()
     window= timedelta(hours=OTP_LIMIT_WINDOW_HOURS)
-    # blocked= False
 
     with transaction.atomic():
         locked= User.objects.select_for_update().get(pk=user.pk)
@@ -205,8 +122,6 @@ def send_otp(user,purpose):
             timeout=settings.OTP_EXPIRY_MINUTES * 60,
         )
 
-
-# NEW: OTP clear karne ke liye
 def _clear_otp(user):
     user.otp_code = {}
     user.save(update_fields=["otp_code"])
@@ -269,3 +184,30 @@ def verify_otp(user, code, purpose):
             raise ValidationError("Invalid OTP.")
 
         _clear_otp(locked)
+
+
+def get_user_role(user):
+    if user.profile and user.profile.role:
+        return user.profile.role.lower()
+    return ""
+
+
+def is_super_admin_related_user(user):
+    if not user:
+        return False
+
+    if get_user_role(user) == "super admin":
+        return True
+
+    if user.created_by:
+        if get_user_role(user.created_by) == "super admin":
+            return True
+
+    return False
+
+
+def admin_cannot_access_user(request, target_user):
+    return (
+        get_user_role(request.user) == "admin"
+        and is_super_admin_related_user(target_user)
+    )

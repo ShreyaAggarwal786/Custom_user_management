@@ -1,0 +1,17 @@
+$kind: http-request
+url: " http://127.0.0.1:8000/api/project-mapping/"
+method: POST
+body:
+  type: json
+  content: "{\r
+
+    \    \"project\": 2,\r
+
+    \    \"team_leader\": 45\r
+
+    }"
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_0tqm}}"
+order: 1000

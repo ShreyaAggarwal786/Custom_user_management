@@ -138,7 +138,7 @@ class Project(BaseModel):
     project_status= models.ForeignKey(Project_Status, on_delete=models.PROTECT, related_name="projects", null=True, blank=True)
     project_title= models.CharField(max_length=100, blank=True, null= True)
     description= models.TextField(blank=True, null=True)
-    start_date= models.DateField(auto_now_add=True, blank=True, null=True)
+    start_date= models.DateField(blank=True, null=True)
     date_of_completion= models.DateField(blank=True, null= True)
     is_deleted= models.BooleanField(default=False)
 
@@ -183,6 +183,10 @@ class ProjectAttachement(BaseModel):
 
 
 class ProjectMapping(BaseModel):
+    
+    created_by = None
+    created_at = None
+
     project = models.ForeignKey(
         'Project',
         on_delete=models.PROTECT,
@@ -190,26 +194,29 @@ class ProjectMapping(BaseModel):
         null=True, blank=True
     )
 
-    team_leader = models.ForeignKey(
+    team_leader = models.ManyToManyField(
         'User',
-        on_delete=models.PROTECT,
         related_name='mapped_projects',
         null=True, blank=True
     )
-
+    assigned_by = models.ForeignKey(
+        'User',
+        on_delete=models.PROTECT,
+        related_name='projects_assigned_by',
+        null=True,
+        blank=True
+    )
     assigned_at = models.DateTimeField(auto_now_add=True)
-    is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ['-id']
         constraints = [
             models.UniqueConstraint(
                 fields=['project'],
-                condition=models.Q(is_active=True),
                 name='unique_active_team_leader'
             )]
     def __str__(self):
-        return f"{self.project} - {self.team_leader}"
+        return f"{self.project}"
 
 
 class Task_Status(models.Model):
@@ -234,7 +241,7 @@ class ProjectTask(BaseModel):
     title = models.CharField(max_length=200, null=True, blank=True)
     description = models.TextField(null=True, blank=True)
     is_deleted = models.BooleanField(default=False)
-    task_start_date = models.DateField(auto_now_add=True, null=True, blank=True)
+    task_start_date = models.DateField( null=True, blank=True)
     task_complete_date = models.DateField(null=True, blank=True)
     
     class Meta:

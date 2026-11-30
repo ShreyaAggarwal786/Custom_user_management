@@ -10,5 +10,4 @@ body:
     \    \"password\": \"{{password}}\"\r
 
     }"
-examples: .resources/Login.resources/examples
 order: 4000

@@ -1,0 +1,13 @@
+$kind: http-request
+url: http://127.0.0.1:8000/api/auth/login/
+method: POST
+body:
+  type: json
+  content: "{\r
+
+    \    \"email\": \"muskan.pathak0506@gmail.com\",\r
+
+    \    \"password\": \"pathak@123\"\r
+
+    }"
+order: 15000
