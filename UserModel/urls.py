@@ -31,6 +31,7 @@ from .views import (
     ClientRestoreView,
     ProjectRestoreView,
     ProjectTaskRestoreView,
+    ProjectPercentageView,
     )
 
 
@@ -52,6 +53,7 @@ urlpatterns= [
     path("project/<int:id>/",ProjectDetailView.as_view()),
     path('project-mapping/',ProjectMappingListCreateView.as_view()),
     path('project-mapping/<int:mapping_id>/',ProjectMappingDetailView.as_view()),
+    path("project/<int:id>/percentage/", ProjectPercentageView.as_view()),
     path("project-type/",ProjectTypeListCreateView.as_view()),
     path("project-type/<int:id>/",ProjectTypeDetailView.as_view()),
     path("project-status/",ProjectStatusListCreateView.as_view()),

@@ -183,7 +183,7 @@ class ProjectAttachement(BaseModel):
 
 
 class ProjectMapping(BaseModel):
-    
+
     created_by = None
     created_at = None
 
@@ -194,7 +194,7 @@ class ProjectMapping(BaseModel):
         null=True, blank=True
     )
 
-    team_leader = models.ManyToManyField(
+    assigned_to = models.ManyToManyField(
         'User',
         related_name='mapped_projects',
         null=True, blank=True
@@ -210,11 +210,11 @@ class ProjectMapping(BaseModel):
 
     class Meta:
         ordering = ['-id']
-        constraints = [
-            models.UniqueConstraint(
-                fields=['project'],
-                name='unique_active_team_leader'
-            )]
+        # constraints = [
+        #     models.UniqueConstraint(
+        #         fields=['project'],
+        #         name='unique_active_team_leader'
+        #     )]
     def __str__(self):
         return f"{self.project}"
 
@@ -236,8 +236,8 @@ class Task_Status(models.Model):
 class ProjectTask(BaseModel): 
     task_status= models.ForeignKey(Task_Status, on_delete=models.PROTECT, related_name= "project_tasks", null=True, blank=True)
     project = models.ForeignKey('Project', on_delete=models.PROTECT, related_name='tasks', null=True, blank=True)
-    assign_by = models.ForeignKey('User', on_delete=models.PROTECT, related_name='assigned_by_tasks', null=True, blank=True)
-    assign_to = models.ForeignKey('User', on_delete=models.PROTECT, related_name='assigned_tasks', null=True, blank=True)
+    # assign_by = models.ForeignKey('User', on_delete=models.PROTECT, related_name='assigned_by_tasks', null=True, blank=True)
+    assign_to = models.ForeignKey('User',on_delete=models.PROTECT, related_name='assigned_tasks', null=True, blank=True)
     title = models.CharField(max_length=200, null=True, blank=True)
     description = models.TextField(null=True, blank=True)
     is_deleted = models.BooleanField(default=False)

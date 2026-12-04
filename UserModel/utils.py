@@ -186,12 +186,20 @@ def verify_otp(user, code, purpose):
         _clear_otp(locked)
 
 
+# def get_user_role(user):
+    
+#     if user.profile and user.profile.role:
+#         return user.profile.role.lower()
+#     return ""
+
 def get_user_role(user):
-    if user.profile and user.profile.role:
+    if user is None:
+        return None
+
+    if user.profile:
         return user.profile.role.lower()
-    return ""
 
-
+    return None
 def is_super_admin_related_user(user):
     if not user:
         return False
