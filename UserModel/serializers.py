@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from datetime import date
-from .models import User, Client, Project,Project_Status,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask, Task_Status, TaskComment
-
+from .models import User, Client, Project,Project_Status,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask, Task_Status,SubTask, TaskComment
+from .utils import get_user_role
 class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
     def to_internal_value(self, data):
         if isinstance(data, bool) or not isinstance(data, int):
@@ -755,7 +755,8 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
             mapping_exists = ProjectMapping.objects.filter(project=project,assigned_to=assigned_by).exists()
             if not mapping_exists:
                 raise serializers.ValidationError({ 'project': 'You can assign users only to your assigned projects.'})
-
+        
+        user_ids = []
         for user in assigned_to:
             if user.status != 'active':
                 raise serializers.ValidationError({'assigned_to': 'user is not active.'})
@@ -766,6 +767,15 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
 
             if user_role not in ['team leader', 'developer']:
                 raise serializers.ValidationError({'assigned_to': f"The project cannot be assigned to {user.profile.role if user.profile else 'this user'}."})
+            if user.id in user_ids:
+                raise serializers.ValidationError({'assigned_to': 'user is repeated in the request.'})
+            user_ids.append(user.id)
+
+            existing_mapping = ProjectMapping.objects.filter(project=project,assigned_to=user)
+            if self.instance:
+                existing_mapping = existing_mapping.exclude( id=self.instance.id)
+            if existing_mapping.exists():
+                raise serializers.ValidationError({'assigned_to': 'user is already assigned to this project.'})
         return attrs
 
     # def validate(self, attrs):
@@ -783,168 +793,220 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
         # return attrs
     
     def to_representation(self, instance):
-        data = super().to_representation(instance)
+        # data = super().to_representation(instance)
+        request = self.context.get('request')
+        role = get_user_role(request.user) if request else ''
 
         project = instance.project
-        if project:
-            manager = project.manager
-            profile = manager.profile if manager else None
+        manager = project.manager if project else None
+        profile = manager.profile if manager else None
 
-            data['project'] = {
-                'id': project.id,
-                'project_title': project.project_title,
-                'project_type': {
-                    'id': project.project_type.id,
-                    'project_type': project.project_type.project_type,
-                    'is_default': project.project_type.is_default
-                } if project.project_type else None,
-                'description': project.description,
-                'manager': {
-                    'id': manager.id,
-                    'first_name': manager.first_name,
-                    'last_name': manager.last_name,
-                    'email': manager.email,
-                    'profile': {
-                        'id': profile.id,
-                        'role': profile.role,
-                        'is_default': profile.is_default
-                    } if profile else None
-                } if manager else None,
-                'project_status': {
-                    'id': project.project_status.id,
-                    'project_status': project.project_status.project_status,
-                    'is_default': project.project_status.is_default
-                } if project.project_status else None,
-                'start_date': project.start_date,
-                'date_of_completion': project.date_of_completion
-            }
-
-        assigned_users = instance.assigned_to.all()
-        team_leaders=[]
-        developers=[]
-
-        for user in assigned_users:
-            profile = user.profile
-            user_data= {
-                'id': user.id,
-                'first_name': user.first_name,
-                'last_name': user.last_name,
-                'email': user.email,
+        project_data = {
+            'id': project.id,
+            'project_title': project.project_title,
+            'project_type': {
+                'id': project.project_type.id,
+                'project_type': project.project_type.project_type,
+                'is_default': project.project_type.is_default
+            } if project.project_type else None,
+            'description': project.description,
+            'manager': {
+                'id': manager.id,
+                'first_name': manager.first_name,
+                'last_name': manager.last_name,
+                'email': manager.email,
                 'profile': {
                     'id': profile.id,
                     'role': profile.role,
                     'is_default': profile.is_default
                 } if profile else None
-                }
-            user_role= (profile.role.lower() if profile and profile.role else '')
-            if user_role == 'team leader':
-                team_leaders.append(user_data)
-            elif user_role == 'developer':
-                developers.append(user_data)
-        
-        assigned_by_role = (
-            instance.assigned_by.profile.role.lower()
-            if instance.assigned_by
-            and instance.assigned_by.profile
-            and instance.assigned_by.profile.role
-            else ''
-        )
+            } if manager else None,
+            'project_status': {
+                'id': project.project_status.id,
+                'project_status': project.project_status.project_status,
+                'is_default': project.project_status.is_default
+            } if project.project_status else None,
+            'start_date': project.start_date,
+            'date_of_completion': project.date_of_completion
+        }if project else None
+        assigned_by = self.get_assigned_by(instance)
 
-        if assigned_by_role in ['super admin', 'admin', 'manager']:
-            data.pop('assigned_to', None)
-
-            if team_leaders and not developers:
-                team_leader_data = []
-
-                for team_leader in assigned_users:
-                    if (
-                        team_leader.profile
-                        and team_leader.profile.role.lower() == 'team leader'
-                    ):
-                        developer_mappings = ProjectMapping.objects.filter(
-                            project=instance.project,
-                            assigned_by=team_leader
-                        )
-
-                        leader_developers = []
-
-                        # if developer_mapping:
-                        for developer_mapping in developer_mappings:
-                            for developer in developer_mapping.assigned_to.all():
-                                if (
-                                    developer.profile
-                                    and developer.profile.role.lower() == 'developer'
-                                ):
-                                    leader_developers.append({
-                                        'id': developer.id,
-                                        'first_name': developer.first_name,
-                                        'last_name': developer.last_name,
-                                        'email': developer.email,
-                                        'profile':{
-                                            'id': developer.profile.id,
-                                            'role': developer.profile.role,
-                                            'is_default': developer.profile.is_default
-                                        } if developer.profile else None
-                                    })
-
-                        team_leader_data.append({
-                            'id': team_leader.id,
-                            'first_name': team_leader.first_name, 
-                            'last_name': team_leader.last_name,
-                            'email': team_leader.email,
-                            'profile':{
-                                'id': team_leader.profile.id,
-                                'role': team_leader.profile.role,
-                                'is_default': team_leader.profile.is_default
-                            }if team_leader.profile else None,
-                            'developers': leader_developers
-                        })
-
-                data['team_leaders'] = team_leader_data
-
-            else:
-                data['team_leader'] = team_leaders
-                data['developer'] = developers
-
-        elif assigned_by_role == 'team leader':
-            data.pop('assigned_to', None)
-            data.pop('team_leader', None)
-            data.pop('developer', None)
-            data['developer'] = developers
-        # data['assigned_to'] = assigned_users
-
-        if instance.modified_at is None:
-            data.pop('modified_by', None)
-            data.pop('modified_at', None)
-        
-        if 'developer' in data and not data['developer']:
-            data.pop('developer')
-        if 'team_leaders' in data:
-            for team_leader in data['team_leaders']:
-                if not team_leader['developers']:
-                    team_leader.pop('developers')
-        
-        response = data
         data = {
             'id': instance.id,
-            'project': response['project'],
+            'project': project_data,
+            'assigned_by': assigned_by,
+            'assigned_at': instance.assigned_at
         }
-        if 'team_leader' in response:
-            data['team_leader'] = response['team_leader']
-        if 'team_leaders' in response:
-            data['team_leaders'] = response['team_leaders']
-        if 'developer' in response and response['developer']:
-            data['developer'] = response['developer']
-        data['assigned_by'] = response['assigned_by']
-        data['assigned_at'] = response['assigned_at']
 
-        if 'modified_by' in response:
-            data['modified_by'] = response['modified_by']
+        if instance.modified_at:
+            data['modified_by'] = self.get_modified_by(instance)
+            data['modified_at'] = instance.modified_at
+        
+        if role in ['super admin', 'admin', 'manager']:    
+            assigned_users = instance.assigned_to.all()
+            team_leaders=[]
+            developers=[]
 
-        if 'modified_at' in response:
-            data['modified_at'] = response['modified_at']
+            for user in assigned_users:
+                profile = user.profile
+                user_data= {
+                    'id': user.id,
+                    'first_name': user.first_name,
+                    'last_name': user.last_name,
+                    'email': user.email,
+                    'profile': {
+                        'id': profile.id,
+                        'role': profile.role,
+                        'is_default': profile.is_default
+                    } if profile else None
+                    }
+                user_role = get_user_role(user)
+                if user_role == 'team leader':
+                    team_leaders.append(user_data)
+                elif user_role == 'developer':
+                    developers.append(user_data)
+            data['team_leader'] = team_leaders
+            data['developer'] = developers
+
+        elif role == 'team leader':
+            developer_ids = instance.assigned_developers.get(str(request.user.id), [])
+            developers = User.objects.filter(id__in=developer_ids,status=User.Status.ACTIVE)
+            data['developer'] = [
+                {
+                    'id': user.id,
+                    'first_name': user.first_name,
+                    'last_name': user.last_name,
+                    'email': user.email,
+                    'profile': {
+                        'id': user.profile.id,
+                        'role': user.profile.role,
+                        'is_default': user.profile.is_default
+                    } if user.profile else None
+                }
+                for user in developers
+            ]
+        ordered_fields = [
+            'id',
+            'project',
+            'team_leader',
+            'developer',
+            'assigned_by',
+            'assigned_at',
+            'modified_by',
+            'modified_at'
+        ]
+
+        return {
+            field: data[field]
+            for field in ordered_fields
+            if field in data
+        }
 
         return data
+        
+        # assigned_by_role = (
+        #     instance.assigned_by.profile.role.lower()
+        #     if instance.assigned_by
+        #     and instance.assigned_by.profile
+        #     and instance.assigned_by.profile.role
+        #     else ''
+        # )
+
+        # if assigned_by_role in ['super admin', 'admin', 'manager']:
+        #     data.pop('assigned_to', None)
+
+        #     if team_leaders and not developers:
+        #         team_leader_data = []
+
+        #         for team_leader in assigned_users:
+        #             if (
+        #                 team_leader.profile
+        #                 and team_leader.profile.role.lower() == 'team leader'
+        #             ):
+        #                 developer_mappings = ProjectMapping.objects.filter(
+        #                     project=instance.project,
+        #                     assigned_by=team_leader
+        #                 )
+
+        #                 leader_developers = []
+
+        #                 # if developer_mapping:
+        #                 for developer_mapping in developer_mappings:
+        #                     for developer in developer_mapping.assigned_to.all():
+        #                         if (
+        #                             developer.profile
+        #                             and developer.profile.role.lower() == 'developer'
+        #                         ):
+        #                             leader_developers.append({
+        #                                 'id': developer.id,
+        #                                 'first_name': developer.first_name,
+        #                                 'last_name': developer.last_name,
+        #                                 'email': developer.email,
+        #                                 'profile':{
+        #                                     'id': developer.profile.id,
+        #                                     'role': developer.profile.role,
+        #                                     'is_default': developer.profile.is_default
+        #                                 } if developer.profile else None
+        #                             })
+
+        #                 team_leader_data.append({
+        #                     'id': team_leader.id,
+        #                     'first_name': team_leader.first_name, 
+        #                     'last_name': team_leader.last_name,
+        #                     'email': team_leader.email,
+        #                     'profile':{
+        #                         'id': team_leader.profile.id,
+        #                         'role': team_leader.profile.role,
+        #                         'is_default': team_leader.profile.is_default
+        #                     }if team_leader.profile else None,
+        #                     'developers': leader_developers
+        #                 })
+
+        #         data['team_leaders'] = team_leader_data
+
+        #     else:
+        #         data['team_leader'] = team_leaders
+        #         data['developer'] = developers
+
+        # elif assigned_by_role == 'team leader':
+        #     data.pop('assigned_to', None)
+        #     data.pop('team_leader', None)
+        #     data.pop('developer', None)
+        #     data['developer'] = developers
+        # # data['assigned_to'] = assigned_users
+
+        # if instance.modified_at is None:
+        #     data.pop('modified_by', None)
+        #     data.pop('modified_at', None)
+        
+        # if 'developer' in data and not data['developer']:
+        #     data.pop('developer')
+        # if 'team_leaders' in data:
+        #     for team_leader in data['team_leaders']:
+        #         if not team_leader['developers']:
+        #             team_leader.pop('developers')
+        
+        # response = data
+        # data = {
+        #     'id': instance.id,
+        #     'project': response['project'],
+        # }
+        # if 'team_leader' in response:
+        #     data['team_leader'] = response['team_leader']
+        # if 'team_leaders' in response:
+        #     data['team_leaders'] = response['team_leaders']
+        # if 'developer' in response and response['developer']:
+        #     data['developer'] = response['developer']
+        # data['assigned_by'] = response['assigned_by']
+        # data['assigned_at'] = response['assigned_at']
+
+        # if 'modified_by' in response:
+        #     data['modified_by'] = response['modified_by']
+
+        # if 'modified_at' in response:
+        #     data['modified_at'] = response['modified_at']
+
+        # return data
 
     def get_assigned_by(self, obj):
         user = obj.assigned_by
@@ -1024,13 +1086,6 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
     )
 
     title = serializers.CharField(required=False)
-    # assign_by = StrictPrimaryKeyRelatedField(
-    #     queryset=User.objects.all(),
-    #     required=False,allow_null=True,
-    #     error_messages={
-    #         "does_not_exist": "Assign by user does not exist.",
-    #         "incorrect_type": "Assign by must be a valid id."
-    #     })
     assign_to = serializers.PrimaryKeyRelatedField(
         queryset=User.objects.all(),
         required=False,allow_null=True,
@@ -1119,23 +1174,6 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
             if instance.modified_at is None:
                 data.pop('modified_by', None)
                 data.pop('modified_at', None)
-
-        # data['assign_to'] = []
-        # for u in instance.assign_to.all():
-        #     profile = None
-        #     if u.profile is not None:
-        #         profile = {
-        #             'id': u.profile.id,
-        #             'role': u.profile.role,
-        #             'is_default': u.profile.is_default
-        #         }
-        #     data['assign_to'].append({
-        #         'id': u.id,
-        #         'email': u.email,
-        #         'first_name': u.first_name,
-        #         'last_name': u.last_name,
-        #         'profile': profile
-        #     })
         return data
 
     def get_comments(self, obj):
@@ -1215,15 +1253,6 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
             if default_task_status is None:
                 raise serializers.ValidationError({'task_status': 'No default task status is configured.'})
             attrs['task_status'] = default_task_status
-
-        # assign_by = attrs.get('assign_by',self.instance.assign_by if self.instance else None)
-        # if assign_by is not None:
-        #     if assign_by.status != 'active':
-        #         raise serializers.ValidationError({'assign_by': 'Assign by user is not active.'})
-
-        #     if (assign_by.profile is None or assign_by.profile.role.lower() not in ['manager', 'team leader']):
-        #         raise serializers.ValidationError({'assign_by': 'Only Manager or Team Leader can assign a task.'})
-        
         assign_to = attrs.get('assign_to',self.instance.assign_to if self.instance else None)
         if assign_to is not None:
             if assign_to.status != 'active':
@@ -1293,6 +1322,119 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'task_complete_date':'task_complete_date cannot be before task_start_date.'})
         return attrs
 
+class SubTaskSerializer(serializers.ModelSerializer):
+    created_by = serializers.SerializerMethodField()
+    modified_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SubTask
+        fields = ['id',
+            'title',
+            'description',
+            'task',
+            'assign_to',
+            'subtask_status',
+            'is_deleted',
+            'subtask_start_date',
+            'subtask_complete_date',
+            'created_by',
+            'created_at',
+            'modified_by',
+            'modified_at']
+        read_only_fields = [
+            'id', 'created_by', 'created_at',
+            'modified_by', 'modified_at'
+        ]
+    def get_comments(self, obj):
+        comments = obj.comments.select_related('user').order_by('-id')
+        return TaskCommentSerializer( comments, many=True, context=self.context).data
+
+
+    def validate(self, attrs):
+        required_fields = ['title', 'task','assign_to']
+        errors = {}
+        for field in required_fields:
+            value = attrs.get(
+                field,
+                getattr(self.instance, field, None) if self.instance else None
+            )
+            if value is None or (isinstance(value, str) and not value.strip()):
+                errors[field] = f"{field} is required."
+        assign_to = attrs.get(
+            'assign_to',
+            getattr(self.instance, 'assign_to', None) if self.instance else None
+        )
+        if assign_to is not None and get_user_role(assign_to) != 'developer':
+            errors['assign_to'] = 'Only Developer can be assigned to a subtask.'
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+    
+    def get_created_by(self, obj):
+        user = obj.created_by
+
+        if user is None:
+            return None
+
+        profile = user.profile
+
+        return {
+            'id': user.id,
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'email': user.email,
+            'profile': {
+                'id': profile.id,
+                'role': profile.role,
+                'is_default': profile.is_default
+            } if profile else None
+        }
+
+    def get_modified_by(self, obj):
+        user = obj.modified_by
+
+        if user is None:
+            return None
+
+        profile = user.profile
+
+        return {
+            'id': user.id,
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'email': user.email,
+            'profile': {
+                'id': profile.id,
+                'role': profile.role,
+                'is_default': profile.is_default
+            } if profile else None
+        }
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+
+        task = instance.task
+
+        if task:
+            data['task'] = {
+                'id': task.id,
+                'title': task.title,
+                'status': {
+                    'id': task.task_status.id,
+                    'status': task.task_status.status,
+                    'is_default': task.task_status.is_default
+                } if task.task_status else None
+            }
+        else:
+            data['task'] = None
+
+        if instance.modified_at is None:
+            data.pop('modified_by', None)
+            data.pop('modified_at', None)
+
+        return data
+
+
+
 # Task Comment
 class TaskCommentSerializer(serializers.ModelSerializer):
     # project_task = StrictPrimaryKeyRelatedField(
@@ -1305,11 +1447,20 @@ class TaskCommentSerializer(serializers.ModelSerializer):
             "does_not_exist": "Project task does not exist.",
             "incorrect_type": "Project task must be a valid ID."
         })
+    sub_task = serializers.PrimaryKeyRelatedField(
+        queryset=SubTask.objects.filter(is_deleted=False),
+        required=False,
+        allow_null=True,
+        error_messages={
+            "does_not_exist": "SubTask does not exist.",
+            "incorrect_type": "SubTask must be a valid ID."
+        })
     comment = serializers.CharField(required=False)
+
     
     class Meta:
         model = TaskComment
-        fields = ['id','project_task', 'user', 'comment']
+        fields = ['id','project_task','sub_task', 'user', 'comment']
         read_only_fields = ['id', 'user']
 
     def validate(self,attrs):
@@ -1317,21 +1468,23 @@ class TaskCommentSerializer(serializers.ModelSerializer):
         if unknown_fields:
             raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
         
-        comment= attrs.get('comment')
+        comment= attrs.get('comment',self.instance.comment if self.instance else None)
         if comment is None or not comment.strip():
             raise serializers.ValidationError({'comment': 'comment is required.'})
         
-        if 'task' not in attrs:
-            raise serializers.ValidationError({'project_task': 'project_task is required.'})
+        task = attrs.get('task',self.instance.task if self.instance else None )
+        sub_task = attrs.get('sub_task',self.instance.sub_task if self.instance else None)
+        if (task is None and sub_task is None) or (
+            task is not None and sub_task is not None
+        ):
+            raise serializers.ValidationError({ 'detail': 'Provide either project_task or sub_task, not both.'})
         return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        task = instance.task
 
-        if task is None:
-            data['project_task'] = None
-        else:
+        task = instance.task
+        if task:
             project = task.project
 
             data['project_task'] = {
@@ -1342,6 +1495,17 @@ class TaskCommentSerializer(serializers.ModelSerializer):
                     'project_title': project.project_title
                 } if project else None
             }
+        else:
+            data['project_task']= None
+
+        sub_task = instance.sub_task
+        if sub_task:
+            data['sub_task'] = {
+                'id': sub_task.id,
+                'title': sub_task.title
+            }
+        else:
+            data['sub_task'] = None
 
         user = instance.user
         if user is None:

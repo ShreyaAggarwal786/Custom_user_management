@@ -66,7 +66,7 @@ class User(AbstractUser, BaseModel):
     def __str__(self):
         return self.email or f"User.{self.pk}"
 
-class Profile(models.Model):
+class Profile(BaseModel):
         role= models.CharField(max_length=50, blank=True, null=True)
         is_default= models.BooleanField(default=False)
 
@@ -101,9 +101,10 @@ class Client(BaseModel):
     def __str__(self):
         return f"{self.first_name} {self.last_name}"
 
-class Project_Type(models.Model):
+class Project_Type(BaseModel):
     project_type= models.CharField(max_length=100)
     is_default= models.BooleanField(default=False)
+
     class Meta:
         ordering=['-id']
         constraints=[models.UniqueConstraint(
@@ -113,9 +114,10 @@ class Project_Type(models.Model):
     def __str__(self):
         return self.project_type
 
-class Project_Status(models.Model):
+class Project_Status(BaseModel):
     project_status= models.CharField(max_length=50)
     is_default= models.BooleanField(default=False)
+    
     class Meta:
         ordering=['-id']
         constraints= [models.UniqueConstraint(
@@ -197,8 +199,9 @@ class ProjectMapping(BaseModel):
     assigned_to = models.ManyToManyField(
         'User',
         related_name='mapped_projects',
-        null=True, blank=True
+        blank=True
     )
+    assigned_developers = models.JSONField(default=dict, blank=True)
     assigned_by = models.ForeignKey(
         'User',
         on_delete=models.PROTECT,
@@ -210,16 +213,16 @@ class ProjectMapping(BaseModel):
 
     class Meta:
         ordering = ['-id']
-        # constraints = [
-        #     models.UniqueConstraint(
-        #         fields=['project'],
-        #         name='unique_active_team_leader'
-        #     )]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['project'],
+                name='unique_active_team_leader'
+            )]
     def __str__(self):
         return f"{self.project}"
 
 
-class Task_Status(models.Model):
+class Task_Status(BaseModel):
     status= models.CharField(max_length=50)
     is_default= models.BooleanField(default=False)
     class Meta:
@@ -254,9 +257,41 @@ class ProjectTask(BaseModel):
     def __str__(self):
         return self.title or f"Task.{self.pk}"
 
+class SubTask(BaseModel):
+    task = models.ForeignKey(
+        ProjectTask,
+        on_delete=models.CASCADE,
+        related_name="subtasks",
+        null=True, blank=True
+    )
+
+    assign_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="assigned_subtasks",
+        null= True, blank=True
+    )
+
+    title = models.CharField(max_length=255,null=True,blank=True)
+    description = models.TextField(blank=True, null=True)
+    subtask_status = models.ForeignKey(
+        Task_Status,
+        on_delete=models.PROTECT,
+        related_name="subtasks",
+        null=True,blank=True)
+    is_deleted = models.BooleanField(default=False)
+    subtask_start_date = models.DateField(blank=True,null=True)
+    subtask_complete_date = models.DateField(blank=True, null=True)
+    class Meta:
+        ordering = ['-id']
+
+    def __str__(self):
+        return self.title
+
 
 class TaskComment(models.Model):
     task = models.ForeignKey('ProjectTask',on_delete=models.CASCADE,related_name='comments', blank= True, null=True)
+    sub_task = models.ForeignKey(SubTask,on_delete=models.CASCADE,related_name="comments",null=True,blank=True)
     user = models.ForeignKey('User',on_delete=models.PROTECT,related_name='task_comments', blank= True, null=True)
     comment = models.TextField(blank= True, null=True)
     class Meta:
