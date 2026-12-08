@@ -1,1 +1,5 @@
 $kind: collection
+variables:
+  - key: json_web_token_02sd
+    secret: true
+    disabled: false

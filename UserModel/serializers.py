@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from datetime import date
-from .models import User, Client, Project,Project_Status,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask, Task_Status,SubTask, TaskComment
+from .models import User, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask, TaskComment
 from .utils import get_user_role
 class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
     def to_internal_value(self, data):
@@ -97,6 +97,32 @@ class UserCreateSerializer(serializers.ModelSerializer):
         user.save()
         return user
 
+class StatusSerializer(serializers.ModelSerializer):
+    status = serializers.CharField(required=False)
+    class Meta:
+        model = Status
+        fields = ['id', 'status', 'is_default']
+        read_only_fields = ['id', 'is_default']
+
+    def validate_status(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Status is required.")
+        statuses = Status.objects.filter(status__iexact=value)
+        if self.instance:
+            statuses = statuses.exclude(pk=self.instance.pk)
+        if statuses.exists():
+            raise serializers.ValidationError( "This status already exists." )
+        return value
+
+    def validate(self, attrs):
+        unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
+        if unknown_fields:
+            raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
+        if not self.partial and 'status' not in attrs:
+            raise serializers.ValidationError({ 'status': 'Status is required.'})
+        return attrs
+    
 class UserSerializer(serializers.ModelSerializer):
     profile= serializers.SerializerMethodField() 
     created_by= serializers.SerializerMethodField() 
@@ -404,34 +430,34 @@ class ProjectTypeSerializer(serializers.ModelSerializer):
         return attrs
 
 # Project Status Serializer
-class ProjectStatusSerializer(serializers.ModelSerializer):
-    project_status = serializers.CharField(required=False)
+# class ProjectStatusSerializer(serializers.ModelSerializer):
+#     project_status = serializers.CharField(source='status',required=False, allow_null=True)
 
-    class Meta:
-        model = Project_Status
-        fields = ['id', 'project_status', 'is_default']
-        read_only_fields = ['id', 'is_default']
+#     class Meta:
+#         model = Project_Status
+#         fields = ['id', 'project_status', 'is_default']
+#         read_only_fields = ['id', 'is_default']
 
-    def validate_project_status(self, value):
-        value = value.strip()
-        if not value:
-            raise serializers.ValidationError("Project status is required.")
+#     def validate_project_status(self, value):
+#         value = value.strip()
+#         if not value:
+#             raise serializers.ValidationError("Project status is required.")
 
-        project_statuses = Project_Status.objects.filter(project_status__iexact=value)
-        if self.instance:
-            project_statuses = project_statuses.exclude(pk=self.instance.pk)
-        if project_statuses.exists():
-            raise serializers.ValidationError("This project status already exists.")
-        return value
+#         project_statuses = Project_Status.objects.filter(project_status__iexact=value)
+#         if self.instance:
+#             project_statuses = project_statuses.exclude(pk=self.instance.pk)
+#         if project_statuses.exists():
+#             raise serializers.ValidationError("This project status already exists.")
+#         return value
 
-    def validate(self, attrs):
-        unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
-        if unknown_fields:
-            raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
-        if not self.partial and attrs.get('project_status') is None:
-            raise serializers.ValidationError({'project_status': 'project_status is required.'})
+#     def validate(self, attrs):
+#         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
+#         if unknown_fields:
+#             raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
+#         if not self.partial and attrs.get('project_status') is None:
+#             raise serializers.ValidationError({'project_status': 'project_status is required.'})
 
-        return attrs
+#         return attrs
 
 
 #project 
@@ -461,15 +487,14 @@ class ProjectSerializer(serializers.ModelSerializer):
     # project_type = StrictPrimaryKeyRelatedField(
     project_type = serializers.CharField(
         # queryset=Project_Type.objects.all(),
-        required=False,
-        allow_null=True,
+        required=False,allow_null=True,
         error_messages={"does_not_exist": "Project type does not exist.", "incorrect_type": "Project type must be a valid ID.","null":"Project Type cannot be null."}
     )
     # project_status = StrictPrimaryKeyRelatedField(
     project_status = serializers.CharField(
         # queryset=Project_Status.objects.all(),
-        required=False,
-        allow_null=True,
+        source= 'status',
+        required=False,allow_null=True,
         error_messages={ "does_not_exist": "Project status does not exist.", "incorrect_type": "Project status must be a valid ID.","null":"Project Status cannot be null."}
     )
     created_by = serializers.SerializerMethodField()
@@ -565,20 +590,32 @@ class ProjectSerializer(serializers.ModelSerializer):
             if project_type is None:
                 raise serializers.ValidationError({ 'project_type': 'Project type does not exist.'})
             attrs['project_type'] = project_type
-
-        if 'project_status' in attrs:
-            project_status_value = str(attrs['project_status']).strip()
-            if not project_status_value:
-                raise serializers.ValidationError({  'project_status': 'Project status cannot be empty.'})
-
-            if project_status_value.isdigit():
-                project_status = Project_Status.objects.filter(id=int(project_status_value)).first()
+        
+        if 'status' in attrs and attrs['status'] is not None:
+            status_value = str(attrs['status']).strip()
+            if not status_value:
+                raise serializers.ValidationError({'project_status': 'Project status cannot be empty.'})
+            if status_value.isdigit():
+                project_status = Status.objects.filter(id=int(status_value)).first()
             else:
-                project_status = Project_Status.objects.filter( project_status__iexact=project_status_value).first()
-
+                project_status = Status.objects.filter(status__iexact=status_value).first()
             if project_status is None:
                 raise serializers.ValidationError({'project_status': 'Project status does not exist.'})
-            attrs['project_status'] = project_status
+            attrs['status'] = project_status
+
+        # if 'project_status' in attrs:
+        #     project_status_value = str(attrs['project_status']).strip()
+        #     if not project_status_value:
+        #         raise serializers.ValidationError({  'project_status': 'Project status cannot be empty.'})
+
+        #     if project_status_value.isdigit():
+        #         project_status = Project_Status.objects.filter(id=int(project_status_value)).first()
+        #     else:
+        #         project_status = Project_Status.objects.filter( project_status__iexact=project_status_value).first()
+
+        #     if project_status is None:
+        #         raise serializers.ValidationError({'project_status': 'Project status does not exist.'})
+        #     attrs['project_status'] = project_status
 
         return attrs
     
@@ -635,15 +672,23 @@ class ProjectSerializer(serializers.ModelSerializer):
             }
         else:
             data['project_type'] = None
-
-        if instance.project_status:
+        if instance.status:
             data['project_status'] = {
-                'id': instance.project_status.id,
-                'project_status': instance.project_status.project_status,
-                'is_default': instance.project_status.is_default
+                'id': instance.status.id,
+                'status': instance.status.status,
+                'is_default': instance.status.is_default
             }
         else:
             data['project_status'] = None
+
+        # if instance.project_status:
+        #     data['project_status'] = {
+        #         'id': instance.project_status.id,
+        #         'project_status': instance.project_status.project_status,
+        #         'is_default': instance.project_status.is_default
+        #     }
+        # else:
+        #     data['project_status'] = None
         if instance.modified_at is None:
             data.pop('modified_by', None)
             data.pop('modified_at', None)
@@ -822,10 +867,11 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
                 } if profile else None
             } if manager else None,
             'project_status': {
-                'id': project.project_status.id,
-                'project_status': project.project_status.project_status,
-                'is_default': project.project_status.is_default
-            } if project.project_status else None,
+                'id': project.status.id,
+                'status': project.status.status,
+                'is_default': project.status.is_default
+            } if project.status else None,
+
             'start_date': project.start_date,
             'date_of_completion': project.date_of_completion
         }if project else None
@@ -1046,35 +1092,35 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
 
 
 # Task Status Serializer
-class TaskStatusSerializer(serializers.ModelSerializer):
-    status = serializers.CharField(required=False)
+# class TaskStatusSerializer(serializers.ModelSerializer):
+#     status = serializers.CharField(required=False)
     
-    class Meta:
-        model = Task_Status
-        fields = ['id', 'status', 'is_default']
-        read_only_fields = ['id', 'is_default']
+#     class Meta:
+#         model = Task_Status
+#         fields = ['id', 'status', 'is_default']
+#         read_only_fields = ['id', 'is_default']
 
-    def validate_status(self, value):
-        value = value.strip()
-        if not value:
-            raise serializers.ValidationError("Task status is required.")
-        task_statuses = Task_Status.objects.filter(status__iexact=value)
+#     def validate_status(self, value):
+#         value = value.strip()
+#         if not value:
+#             raise serializers.ValidationError("Task status is required.")
+#         task_statuses = Task_Status.objects.filter(status__iexact=value)
         
-        if self.instance:
-            task_statuses = task_statuses.exclude(pk=self.instance.pk)
-        if task_statuses.exists():
-            raise serializers.ValidationError( "This task status already exists.")
-        return value
+#         if self.instance:
+#             task_statuses = task_statuses.exclude(pk=self.instance.pk)
+#         if task_statuses.exists():
+#             raise serializers.ValidationError( "This task status already exists.")
+#         return value
 
-    def validate(self, attrs):
-        unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
-        if unknown_fields:
-            raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
+#     def validate(self, attrs):
+#         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
+#         if unknown_fields:
+#             raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
         
-        if not self.partial and attrs.get('status') is None:
-            raise serializers.ValidationError({'status': 'status is required.'})
+#         if not self.partial and attrs.get('status') is None:
+#             raise serializers.ValidationError({'status': 'status is required.'})
 
-        return attrs
+#         return attrs
 
 
 # Project Task
@@ -1096,7 +1142,8 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
     # task_status = StrictPrimaryKeyRelatedField(
     task_status = serializers.CharField(
         # queryset=Task_Status.objects.all(),
-        required=False,allow_null=False,
+        source='status',
+        required=False,allow_null=True,
         error_messages={
             "does_not_exist": "Task status does not exist.",
             "incorrect_type": "Task status must be a valid ID.",
@@ -1138,23 +1185,23 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
                 }if project.project_type else None,
 
                 'project_status': {
-                    'id': project.project_status.id,
-                    'project_status': project.project_status.project_status,
-                    'is_default': project.project_status.is_default
-                } if project.project_status else None,
-
+                    'id': project.status.id,
+                    'status': project.status.status,
+                    'is_default': project.status.is_default
+                } if project.status else None,
+    
                 'start_date': project.start_date,
                 'date_of_completion': project.date_of_completion,              
             }
-            task_status = instance.task_status
-            if task_status is None:
-                data['task_status'] = None
-            else:
-                data['task_status'] = {
-                    'id': task_status.id,
-                    'status': task_status.status,
-                    'is_default': task_status.is_default
-                }
+        task_status = instance.status
+        if task_status:
+            data['task_status'] = {
+                'id': task_status.id,
+                'status': task_status.status,
+                'is_default': task_status.is_default
+            }
+        else:
+            data['task_status'] = None
         
         for field in ['assign_to', 'created_by', 'modified_by']:
             u = getattr(instance, field)
@@ -1187,34 +1234,17 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
         if unknown_fields:
             raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
         
-        if 'task_status' in attrs:
-            task_status_value = str(attrs['task_status']).strip()
-            if not task_status_value:
-                raise serializers.ValidationError({ 'task_status': 'Task status cannot be empty.'})
-
-            if task_status_value.isdigit():
-                task_status = Task_Status.objects.filter(id=int(task_status_value)).first()
+        if 'status' in attrs and attrs['status'] is not None:
+            status_value = str(attrs['status']).strip()
+            if not status_value:
+                raise serializers.ValidationError({'task_status': 'Task status cannot be empty.'})
+            if status_value.isdigit():
+                task_status = Status.objects.filter( id=int(status_value)).first()
             else:
-                task_status = Task_Status.objects.filter(status__iexact=task_status_value ).first()
-
+                task_status = Status.objects.filter(status__iexact=status_value).first()
             if task_status is None:
                 raise serializers.ValidationError({'task_status': 'Task status does not exist.'})
-            attrs['task_status'] = task_status
-            
-        # request = self.context.get('request')
-        # if request:
-        #     user = request.user
-
-        #     if not user.is_authenticated:
-        #         raise serializers.ValidationError({'detail': 'Authentication is required to create a task.'})
-
-        #     if user.status != 'active':
-        #         raise serializers.ValidationError({'detaail': 'Inactive users cannot create tasks.'})
-
-        #     if (
-        #         user.profile is None
-        #         or user.profile.role.lower() not in ['superadmin','admin','manager','team leader' ]):
-        #         raise serializers.ValidationError({'detail': 'You cannot create tasks.'})
+            attrs['status'] = task_status
         
         request = self.context.get('request')
         if self.instance is None:
@@ -1242,17 +1272,9 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
                 errors[field] = f"{field} is required."
             elif field == 'title' and not value.strip():
                 errors[field] = f"{field}is required."
-            # elif field == 'assign_to' and not value:
-            #     errors[field] = "At least one user must be assigned."
         if errors:
             raise serializers.ValidationError(errors)
         
-        if self.instance is None and 'task_status' not in attrs:
-            default_task_status = Task_Status.objects.filter(is_default=True).first()
-
-            if default_task_status is None:
-                raise serializers.ValidationError({'task_status': 'No default task status is configured.'})
-            attrs['task_status'] = default_task_status
         assign_to = attrs.get('assign_to',self.instance.assign_to if self.instance else None)
         if assign_to is not None:
             if assign_to.status != 'active':
@@ -1273,31 +1295,12 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
 
                 if assign_to.id == request.user.id:
                     raise serializers.ValidationError({'assign_to': 'Team Leader cannot assign a task to themselves.'})  
-        # if assign_to is not None:   
-        #     if assign_to.status != 'active':
-        #         raise serializers.ValidationError({'detail': "Assigned user is not active.'"})
-        #     if assign_to.profile is None or not assign_to.profile.role or assign_to.profile.role.lower() not in ['developer','team leader']:
-        #         raise serializers.ValidationError({'detail': 'The task cannot be assigned to this user.'})  
-
-        #     if (
-        #         request
-        #         and request.user.profile
-        #         and request.user.profile.role.lower() == 'team leader'
-        #         and assign_to.id == request.user.id
-        #     ):
-        #         raise serializers.ValidationError({'details': 'Team Leader cannot assign a task to themselves.'})
                 
         project = attrs.get('project',self.instance.project if self.instance else None)
         if project and assign_to is not None and (self.instance is None or 'assign_to' in attrs or 'project' in attrs):
             mapping_exists = ProjectMapping.objects.filter(project=project,assigned_to=assign_to).exists()
             if not mapping_exists:
                 raise serializers.ValidationError({'assign_to': 'This user is not assigned to this project.'})       
-        # if project and assign_to is not None:
-        #     mapping_exists = ProjectMapping.objects.filter(project=project,assigned_to=assign_to).exists()
-        #     if not mapping_exists:
-        #         raise serializers.ValidationError({'assign_to': 'This user is not assigned to this project.'})
-        
-        # role = request.user.profile.role.lower() if (request and request.user.profile and request.user.profile.role) else ""
         if request and project:
             role = request.user.profile.role.lower() if (request and request.user.profile and request.user.profile.role) else ""
             if role == "manager":
@@ -1310,11 +1313,37 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
 
             
             elif role == "team leader":
-                if self.instance is None or 'project' in attrs:
-                    mapping_exists = ProjectMapping.objects.filter(project=project,assigned_to=request.user).exists()
-                    if not mapping_exists:
+                if self.instance is None or 'project' in attrs or 'assign_to' in attrs:
+                    team_leader_mapping = ProjectMapping.objects.filter(project=project,assigned_to=request.user).first()
+                    if not team_leader_mapping:
                         raise serializers.ValidationError({'project': 'You can create or update tasks only in your assigned projects.'})
+                    
+                    project_mapping = ProjectMapping.objects.filter(project=project).first()
+                    assigned_developers = (project_mapping.assigned_developers or {} if project_mapping else {})
 
+                    developer_owner = None
+                    for team_leader_id, developer_ids in assigned_developers.items():
+                        if (
+                            isinstance(developer_ids, list)
+                            and str(assign_to.id) in [
+                                str(developer_id) for developer_id in developer_ids
+                            ]
+                        ):
+                            developer_owner = str(team_leader_id)
+                            break
+
+                    if developer_owner and developer_owner != str(request.user.id):
+                        raise serializers.ValidationError({'assign_to': 'This Developer is assigned to another Team Leader.' })
+
+                    if not developer_owner:
+                        existing_task = ProjectTask.objects.filter(
+                            project=project,
+                            assign_to=assign_to,
+                            created_by__profile__role__iexact='team leader').exclude( created_by=request.user).first()
+
+                        if existing_task:
+                            raise serializers.ValidationError({'assign_to': 'This Developer is already assigned to another Team Leader in this project.'})
+        
         task_start_date = attrs.get('task_start_date',self.instance.task_start_date if self.instance else date.today())
         task_complete_date = attrs.get('task_complete_date', self.instance.task_complete_date if self.instance else None)
 
@@ -1325,6 +1354,7 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
 class SubTaskSerializer(serializers.ModelSerializer):
     created_by = serializers.SerializerMethodField()
     modified_by = serializers.SerializerMethodField()
+    subtask_status = serializers.CharField(source='status',required=False,allow_null=True)
 
     class Meta:
         model = SubTask
@@ -1342,7 +1372,7 @@ class SubTaskSerializer(serializers.ModelSerializer):
             'modified_by',
             'modified_at']
         read_only_fields = [
-            'id', 'created_by', 'created_at',
+            'id','is_deleted', 'created_by', 'created_at',
             'modified_by', 'modified_at'
         ]
     def get_comments(self, obj):
@@ -1368,6 +1398,19 @@ class SubTaskSerializer(serializers.ModelSerializer):
             errors['assign_to'] = 'Only Developer can be assigned to a subtask.'
         if errors:
             raise serializers.ValidationError(errors)
+        
+        if 'status' in attrs and attrs['status'] is not None:
+            status_value = str(attrs['status']).strip()
+            if not status_value:
+                raise serializers.ValidationError({'subtask_status': 'Subtask status cannot be empty.'})
+            if status_value.isdigit():
+                subtask_status = Status.objects.filter( id=int(status_value)).first()
+            else:
+                subtask_status = Status.objects.filter(status__iexact=status_value).first()
+            if subtask_status is None:
+                raise serializers.ValidationError({'subtask_status': 'Subtask status does not exist.'})
+            attrs['status'] = subtask_status
+            
         return attrs
     
     def get_created_by(self, obj):
@@ -1419,13 +1462,23 @@ class SubTaskSerializer(serializers.ModelSerializer):
                 'id': task.id,
                 'title': task.title,
                 'status': {
-                    'id': task.task_status.id,
-                    'status': task.task_status.status,
-                    'is_default': task.task_status.is_default
-                } if task.task_status else None
+                    'id': task.status.id,
+                    'status': task.status.status,
+                    'is_default': task.status.is_default
+                } if task.status else None
             }
         else:
             data['task'] = None
+
+        subtask_status = instance.status
+        if subtask_status:
+            data['subtask_status'] = {
+                'id': subtask_status.id,
+                'status': subtask_status.status,
+                'is_default': subtask_status.is_default
+            }
+        else:
+            data['subtask_status'] = None
 
         if instance.modified_at is None:
             data.pop('modified_by', None)

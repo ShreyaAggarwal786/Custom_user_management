@@ -1,4 +1,21 @@
 $kind: http-request
-url: ""
-method: GET
+url: http://127.0.0.1:8000/api/subtasks/
+method: POST
+body:
+  type: json
+  content: "{\r
+
+    \    \"title\": \"Test SubTask\",\r
+
+    \    \"task\": 1,\r
+
+    \    \"assign_to\": 11,\r
+
+    \    \"description\": \"Testing subtask creation\"\r
+
+    }"
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_02sd}}"
 order: 1000
