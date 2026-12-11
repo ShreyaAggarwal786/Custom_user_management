@@ -1,7 +1,10 @@
 from rest_framework import serializers
 from datetime import date
-from .models import User, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask, TaskComment
+from .models import User, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask,Comment
 from .utils import get_user_role
+from django.utils import timezone
+
+
 class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
     def to_internal_value(self, data):
         if isinstance(data, bool) or not isinstance(data, int):
@@ -9,7 +12,6 @@ class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
 
         return super().to_internal_value(data)
 
-    
 USER_FIELDS= [
     'id','username','email','first_name','last_name',
     'profile','date_of_birth','gender','nationality','image',
@@ -764,78 +766,207 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
         queryset=User.objects.all(),
         required=True,allow_null=False,many=True
     )
-    assigned_by = serializers.SerializerMethodField()
-    modified_by = serializers.SerializerMethodField()
+    # assigned_by = serializers.SerializerMethodField()
+    # modified_by = serializers.SerializerMethodField()
 
     class Meta:
         model = ProjectMapping
-        fields = ['id','project','assigned_to','assigned_by','assigned_at','modified_by','modified_at']
-        read_only_fields = ['id','assigned_at','assigned_by','modified_by','modified_at']
-
+        fields = ['id','project','assigned_to','assigned_by','assigned_at','created_by','created_at','modified_by','modified_at']
+        read_only_fields = ['id','assigned_at','assigned_by','created_by','created_at','modified_by','modified_at']
 
     def validate(self, attrs):
         request = self.context.get('request')
+
         if not request or not request.user.is_authenticated:
             raise serializers.ValidationError({'detail': 'Authentication is required.'})
 
-        assigned_by = request.user
-        role = (assigned_by.profile.role.lower()if assigned_by.profile and assigned_by.profile.role else '')
+        user = request.user
+        role = get_user_role(user)
 
-        if assigned_by.status != 'active':
+        if user.status != 'active':
             raise serializers.ValidationError({'detail': 'Inactive users cannot assign projects.'})
 
         if role not in ['super admin', 'admin', 'manager', 'team leader']:
-            raise serializers.ValidationError({ 'detail': 'You are not allowed to assign projects.'})
-        
-        project = attrs.get('project',self.instance.project if self.instance else None)
-        # assigned_to = attrs.get('assigned_to',self.instance.assigned_to.all() if self.instance else [])
-        assigned_to = attrs.get('assigned_to', [])
+            raise serializers.ValidationError({'detail': 'You are not allowed to assign projects.' })
+
+        project = attrs.get( 'project', self.instance.project if self.instance else None)
+
+        assigned_users = attrs.get('assigned_to', [])
+
         if project is None:
             raise serializers.ValidationError({'project': 'Project is required.'})
 
-        if role == 'manager' and project.manager_id != assigned_by.id:
+        if self.instance and 'project' in attrs:
+            if project.id != self.instance.project_id:
+                raise serializers.ValidationError({'project': 'Project cannot be changed in an existing mapping.'})
+
+        if self.instance is None and not assigned_users:
+            raise serializers.ValidationError({'assigned_to': 'At least one user is required.'})
+
+        if role == 'manager' and project.manager_id != user.id:
             raise serializers.ValidationError({'project': 'You can assign users only to your own projects.'})
 
         if role == 'team leader':
-            mapping_exists = ProjectMapping.objects.filter(project=project,assigned_to=assigned_by).exists()
+            mapping_exists = ProjectMapping.objects.filter(project=project,assigned_to=user).exists()
             if not mapping_exists:
-                raise serializers.ValidationError({ 'project': 'You can assign users only to your assigned projects.'})
-        
+                raise serializers.ValidationError({'project': 'You can assign developers only to your assigned projects.' })
+
         user_ids = []
-        for user in assigned_to:
-            if user.status != 'active':
-                raise serializers.ValidationError({'assigned_to': 'user is not active.'})
 
-            user_role = (user.profile.role.lower()if user.profile and user.profile.role else '')
-            if role == 'team leader' and user_role != 'developer':
-                raise serializers.ValidationError({'assigned_to': 'Team Leader can assign only Developers.'})
+        for assigned_user in assigned_users:
 
-            if user_role not in ['team leader', 'developer']:
-                raise serializers.ValidationError({'assigned_to': f"The project cannot be assigned to {user.profile.role if user.profile else 'this user'}."})
-            if user.id in user_ids:
-                raise serializers.ValidationError({'assigned_to': 'user is repeated in the request.'})
-            user_ids.append(user.id)
+            if assigned_user.status != 'active':
+                raise serializers.ValidationError({'assigned_to': 'User is not active.'})
 
-            existing_mapping = ProjectMapping.objects.filter(project=project,assigned_to=user)
-            if self.instance:
-                existing_mapping = existing_mapping.exclude( id=self.instance.id)
-            if existing_mapping.exists():
-                raise serializers.ValidationError({'assigned_to': 'user is already assigned to this project.'})
+            assigned_role = get_user_role(assigned_user)
+
+            if assigned_role not in ['team leader', 'developer']:
+                raise serializers.ValidationError({'assigned_to': 'Project cannot be assigned to this user.'})
+
+            if role == 'team leader' and assigned_role != 'developer':
+                raise serializers.ValidationError({'assigned_to': 'Team Leader can assign project only to Developers.'})
+
+            if assigned_user.id in user_ids:
+                raise serializers.ValidationError({'assigned_to': 'User is repeated in the request.'})
+
+            user_ids.append(assigned_user.id)
+
+            if self.instance and self.instance.assigned_to.filter(id=assigned_user.id).exists():
+                raise serializers.ValidationError({'assigned_to': 'This user is already assigned to this project.'})
         return attrs
 
+    def create(self, validated_data):
+
+        assigned_users = validated_data.pop('assigned_to', [])
+        request = self.context.get('request')
+        current_time = timezone.now().isoformat()
+
+        mapping = ProjectMapping.objects.create(**validated_data)
+
+        mapping.assigned_to.set(assigned_users)
+
+        assigned_by = {}
+        assigned_at = {}
+
+        for user in assigned_users:
+            assigned_by[str(user.id)] = request.user.id
+            assigned_at[str(user.id)] = current_time
+
+        mapping.assigned_by = assigned_by
+        mapping.assigned_at = assigned_at
+
+        mapping.save(update_fields=['assigned_by', 'assigned_at'])
+
+        return mapping
+
+    def update(self, instance, validated_data):
+
+        assigned_users = validated_data.pop('assigned_to', [])
+        request = self.context.get('request')
+
+        assigned_by = instance.assigned_by or {}
+        assigned_at = instance.assigned_at or {}
+
+        if assigned_users:
+            instance.assigned_to.add(*assigned_users)
+            current_time = timezone.now().isoformat()
+
+            for user in assigned_users:
+                assigned_by[str(user.id)] = request.user.id
+                assigned_at[str(user.id)] = current_time
+
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+
+        instance.assigned_by = assigned_by
+        instance.assigned_at = assigned_at
+        instance.save()
+        return instance
+
+    def get_user_data(self, user):
+
+        if user is None:
+            return None
+
+        profile = user.profile
+
+        return {
+            'id': user.id,
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'email': user.email,
+            'profile': {
+                'id': profile.id,
+                'role': profile.role,
+                'is_default': profile.is_default
+            } if profile else None
+        }
+
+    def get_assigned_user_data(self, instance, user):
+
+        data = self.get_user_data(user)
+
+        if data is None:
+            return None
+
+        assigner_id = (instance.assigned_by or {}).get(str(user.id))
+        assigner = User.objects.select_related('profile').filter(id=assigner_id).first() if assigner_id else None
+
+        data['assigned_by'] = self.get_user_data(assigner)
+        data['assigned_at'] = (instance.assigned_at or {}).get(str(user.id))
+        return data
+
     # def validate(self, attrs):
-    #     assigned_to = attrs.get('assigned_to',[])
+    #     request = self.context.get('request')
+    #     if not request or not request.user.is_authenticated:
+    #         raise serializers.ValidationError({'detail': 'Authentication is required.'})
+
+    #     assigned_by = request.user
+    #     role = (assigned_by.profile.role.lower()if assigned_by.profile and assigned_by.profile.role else '')
+
+    #     if assigned_by.status != 'active':
+    #         raise serializers.ValidationError({'detail': 'Inactive users cannot assign projects.'})
+
+    #     if role not in ['super admin', 'admin', 'manager', 'team leader']:
+    #         raise serializers.ValidationError({ 'detail': 'You are not allowed to assign projects.'})
+        
+    #     project = attrs.get('project',self.instance.project if self.instance else None)
+    #     # assigned_to = attrs.get('assigned_to',self.instance.assigned_to.all() if self.instance else [])
+    #     assigned_to = attrs.get('assigned_to', [])
+    #     if project is None:
+    #         raise serializers.ValidationError({'project': 'Project is required.'})
+
+    #     if role == 'manager' and project.manager_id != assigned_by.id:
+    #         raise serializers.ValidationError({'project': 'You can assign users only to your own projects.'})
+
+    #     if role == 'team leader':
+    #         mapping_exists = ProjectMapping.objects.filter(project=project,assigned_to=assigned_by).exists()
+    #         if not mapping_exists:
+    #             raise serializers.ValidationError({ 'project': 'You can assign users only to your assigned projects.'})
+        
+    #     user_ids = []
     #     for user in assigned_to:
     #         if user.status != 'active':
     #             raise serializers.ValidationError({'assigned_to': 'user is not active.'})
-    #         if user.profile is None or not user.profile.role or user.profile.role.lower() not in ['team leader','developer']:
-    #             role = user.profile.role if user.profile and user.profile.role else 'this user'
-    #             raise serializers.ValidationError({'assigned_to': f"The project cannot be assigned to {role}."})
+
+    #         user_role = (user.profile.role.lower()if user.profile and user.profile.role else '')
+    #         if role == 'team leader' and user_role != 'developer':
+    #             raise serializers.ValidationError({'assigned_to': 'Team Leader can assign only Developers.'})
+
+    #         if user_role not in ['team leader', 'developer']:
+    #             raise serializers.ValidationError({'assigned_to': f"The project cannot be assigned to {user.profile.role if user.profile else 'this user'}."})
+    #         if user.id in user_ids:
+    #             raise serializers.ValidationError({'assigned_to': 'user is repeated in the request.'})
+    #         user_ids.append(user.id)
+
+    #         existing_mapping = ProjectMapping.objects.filter(project=project,assigned_to=user)
+    #         if self.instance:
+    #             existing_mapping = existing_mapping.exclude( id=self.instance.id)
+    #         if existing_mapping.exists():
+    #             raise serializers.ValidationError({'assigned_to': 'user is already assigned to this project.'})
     #     return attrs
+
     
-        # if team_leader is None and  team_leader.profile is None or team_leader.profile.role.lower() != 'team leader':
-        #     raise serializers.ValidationError({'team_leader': 'Selected user must have Team Leader role.'})
-        # return attrs
     
     def to_representation(self, instance):
         # data = super().to_representation(instance)
@@ -875,38 +1006,25 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
             'start_date': project.start_date,
             'date_of_completion': project.date_of_completion
         }if project else None
-        assigned_by = self.get_assigned_by(instance)
+        # assigned_by = self.get_assigned_by(instance)
 
         data = {
             'id': instance.id,
             'project': project_data,
-            'assigned_by': assigned_by,
-            'assigned_at': instance.assigned_at
+            'created_by': self.get_user_data(instance.created_by),
+            'created_at': instance.created_at
         }
 
-        if instance.modified_at:
-            data['modified_by'] = self.get_modified_by(instance)
-            data['modified_at'] = instance.modified_at
-        
+        assigned_users = instance.assigned_to.select_related('profile').all()
+
         if role in ['super admin', 'admin', 'manager']:    
-            assigned_users = instance.assigned_to.all()
             team_leaders=[]
             developers=[]
 
             for user in assigned_users:
-                profile = user.profile
-                user_data= {
-                    'id': user.id,
-                    'first_name': user.first_name,
-                    'last_name': user.last_name,
-                    'email': user.email,
-                    'profile': {
-                        'id': profile.id,
-                        'role': profile.role,
-                        'is_default': profile.is_default
-                    } if profile else None
-                    }
+                user_data = self.get_assigned_user_data(instance, user)
                 user_role = get_user_role(user)
+
                 if user_role == 'team leader':
                     team_leaders.append(user_data)
                 elif user_role == 'developer':
@@ -915,40 +1033,61 @@ class ProjectMappingSerializer(serializers.ModelSerializer):
             data['developer'] = developers
 
         elif role == 'team leader':
-            developer_ids = instance.assigned_developers.get(str(request.user.id), [])
-            developers = User.objects.filter(id__in=developer_ids,status=User.Status.ACTIVE)
-            data['developer'] = [
-                {
-                    'id': user.id,
-                    'first_name': user.first_name,
-                    'last_name': user.last_name,
-                    'email': user.email,
-                    'profile': {
-                        'id': user.profile.id,
-                        'role': user.profile.role,
-                        'is_default': user.profile.is_default
-                    } if user.profile else None
-                }
-                for user in developers
-            ]
-        ordered_fields = [
-            'id',
-            'project',
-            'team_leader',
-            'developer',
-            'assigned_by',
-            'assigned_at',
-            'modified_by',
-            'modified_at'
-        ]
+            developers = []
 
-        return {
-            field: data[field]
-            for field in ordered_fields
-            if field in data
-        }
+            for user in assigned_users:
+                if get_user_role(user) != 'developer':
+                    continue
+
+                assigner_id = (instance.assigned_by or {}).get(str(user.id))
+                if str(assigner_id) != str(request.user.id):
+                    continue
+
+                developers.append(self.get_assigned_user_data(instance, user))
+
+            data['developer'] = developers
+        if instance.modified_at:
+            data['modified_by'] = self.get_user_data(instance.modified_by)
+            data['modified_at'] = instance.modified_at
 
         return data
+    
+
+        # elif role == 'team leader':
+        #     developer_ids = instance.assigned_developers.get(str(request.user.id), [])
+        #     developers = User.objects.filter(id__in=developer_ids,status=User.Status.ACTIVE)
+        #     data['developer'] = [
+        #         {
+        #             'id': user.id,
+        #             'first_name': user.first_name,
+        #             'last_name': user.last_name,
+        #             'email': user.email,
+        #             'profile': {
+        #                 'id': user.profile.id,
+        #                 'role': user.profile.role,
+        #                 'is_default': user.profile.is_default
+        #             } if user.profile else None
+        #         }
+        #         for user in developers
+        #     ]
+        # ordered_fields = [
+        #     'id',
+        #     'project',
+        #     'team_leader',
+        #     'developer',
+        #     'assigned_by',
+        #     'assigned_at',
+        #     'modified_by',
+        #     'modified_at'
+        # ]
+
+        # return {
+        #     field: data[field]
+        #     for field in ordered_fields
+        #     if field in data
+        # }
+
+        # return data
         
         # assigned_by_role = (
         #     instance.assigned_by.profile.role.lower()
@@ -1130,8 +1269,8 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
         queryset=Project.objects.all(),
         required=False,allow_null=True
     )
-
     title = serializers.CharField(required=False)
+    assign_by = serializers.SerializerMethodField()
     assign_to = serializers.PrimaryKeyRelatedField(
         queryset=User.objects.all(),
         required=False,allow_null=True,
@@ -1154,7 +1293,7 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProjectTask
         fields = [
-            'id', 'project', 'assign_to',
+            'id', 'project','assign_by', 'assign_to',
             'title', 'description', 'task_status',
             'is_deleted', 'task_start_date',
             'task_complete_date', 'comments',
@@ -1163,7 +1302,7 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
         ]
 
         read_only_fields = [
-            'id', 'is_deleted',
+            'id', 'is_deleted','assign_by',
             'created_at', 'created_by',
             'modified_at', 'modified_by'
         ]
@@ -1222,12 +1361,31 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
                 data.pop('modified_by', None)
                 data.pop('modified_at', None)
         return data
+    def get_assign_by(self, obj):
+        user = obj.assign_by
+
+        if user is None:
+            return None
+
+        profile = user.profile
+
+        return {
+            'id': user.id,
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'email': user.email,
+            'profile': {
+                'id': profile.id,
+                'role': profile.role,
+                'is_default': profile.is_default
+            } if profile else None
+        }
 
     def get_comments(self, obj):
         if obj.is_deleted:
             return []
         comments = obj.comments.all()
-        return TaskCommentSerializer(comments, many=True, context=self.context).data
+        return CommentSerializer(comments, many=True, context=self.context).data
     
     def validate(self, attrs):
         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
@@ -1318,31 +1476,31 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
                     if not team_leader_mapping:
                         raise serializers.ValidationError({'project': 'You can create or update tasks only in your assigned projects.'})
                     
-                    project_mapping = ProjectMapping.objects.filter(project=project).first()
-                    assigned_developers = (project_mapping.assigned_developers or {} if project_mapping else {})
+                    # project_mapping = ProjectMapping.objects.filter(project=project).first()
+                    # assigned_developers = (project_mapping.assigned_developers or {} if project_mapping else {})
 
-                    developer_owner = None
-                    for team_leader_id, developer_ids in assigned_developers.items():
-                        if (
-                            isinstance(developer_ids, list)
-                            and str(assign_to.id) in [
-                                str(developer_id) for developer_id in developer_ids
-                            ]
-                        ):
-                            developer_owner = str(team_leader_id)
-                            break
+                    # developer_owner = None
+                    # for team_leader_id, developer_ids in assigned_developers.items():
+                    #     if (
+                    #         isinstance(developer_ids, list)
+                    #         and str(assign_to.id) in [
+                    #             str(developer_id) for developer_id in developer_ids
+                    #         ]
+                    #     ):
+                    #         developer_owner = str(team_leader_id)
+                    #         break
 
-                    if developer_owner and developer_owner != str(request.user.id):
-                        raise serializers.ValidationError({'assign_to': 'This Developer is assigned to another Team Leader.' })
+                    # if developer_owner and developer_owner != str(request.user.id):
+                    #     raise serializers.ValidationError({'assign_to': 'This Developer is assigned to another Team Leader.' })
 
-                    if not developer_owner:
-                        existing_task = ProjectTask.objects.filter(
-                            project=project,
-                            assign_to=assign_to,
-                            created_by__profile__role__iexact='team leader').exclude( created_by=request.user).first()
+                    # if not developer_owner:
+                    #     existing_task = ProjectTask.objects.filter(
+                    #         project=project,
+                    #         assign_to=assign_to,
+                    #         created_by__profile__role__iexact='team leader').exclude( created_by=request.user).first()
 
-                        if existing_task:
-                            raise serializers.ValidationError({'assign_to': 'This Developer is already assigned to another Team Leader in this project.'})
+                    #     if existing_task:
+                    #         raise serializers.ValidationError({'assign_to': 'This Developer is already assigned to another Team Leader in this project.'})
         
         task_start_date = attrs.get('task_start_date',self.instance.task_start_date if self.instance else date.today())
         task_complete_date = attrs.get('task_complete_date', self.instance.task_complete_date if self.instance else None)
@@ -1355,6 +1513,8 @@ class SubTaskSerializer(serializers.ModelSerializer):
     created_by = serializers.SerializerMethodField()
     modified_by = serializers.SerializerMethodField()
     subtask_status = serializers.CharField(source='status',required=False,allow_null=True)
+    assign_by = serializers.SerializerMethodField()
+    comments = serializers.SerializerMethodField()
 
     class Meta:
         model = SubTask
@@ -1362,6 +1522,8 @@ class SubTaskSerializer(serializers.ModelSerializer):
             'title',
             'description',
             'task',
+            'assign_by',
+            'comments'
             'assign_to',
             'subtask_status',
             'is_deleted',
@@ -1372,13 +1534,13 @@ class SubTaskSerializer(serializers.ModelSerializer):
             'modified_by',
             'modified_at']
         read_only_fields = [
-            'id','is_deleted', 'created_by', 'created_at',
-            'modified_by', 'modified_at'
-        ]
+            'id','assign_by','is_deleted', 'created_by', 'created_at','modified_by', 'modified_at']
+    
     def get_comments(self, obj):
-        comments = obj.comments.select_related('user').order_by('-id')
-        return TaskCommentSerializer( comments, many=True, context=self.context).data
-
+        if obj.is_deleted:
+         return []
+        comments = obj.comments.select_related('created_by').order_by('-id')
+        return CommentSerializer( comments, many=True, context=self.context).data
 
     def validate(self, attrs):
         required_fields = ['title', 'task','assign_to']
@@ -1413,6 +1575,26 @@ class SubTaskSerializer(serializers.ModelSerializer):
             
         return attrs
     
+    def get_assign_by(self, obj):
+        user = obj.assign_by
+
+        if user is None:
+            return None
+
+        profile = user.profile
+
+        return {
+            'id': user.id,
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'email': user.email,
+            'profile': {
+                'id': profile.id,
+                'role': profile.role,
+                'is_default': profile.is_default
+            } if profile else None
+        }
+
     def get_created_by(self, obj):
         user = obj.created_by
 
@@ -1488,19 +1670,17 @@ class SubTaskSerializer(serializers.ModelSerializer):
 
 
 
-# Task Comment
-class TaskCommentSerializer(serializers.ModelSerializer):
+# Comment
+class CommentSerializer(serializers.ModelSerializer):
     # project_task = StrictPrimaryKeyRelatedField(
-    project_task = serializers.PrimaryKeyRelatedField(
+    task = serializers.PrimaryKeyRelatedField(
         queryset=ProjectTask.objects.filter(is_deleted=False),
-        source='task',
-        write_only=True,
-        required=True,
+        required=False,
         error_messages={
             "does_not_exist": "Project task does not exist.",
             "incorrect_type": "Project task must be a valid ID."
         })
-    sub_task = serializers.PrimaryKeyRelatedField(
+    subtask = serializers.PrimaryKeyRelatedField(
         queryset=SubTask.objects.filter(is_deleted=False),
         required=False,
         allow_null=True,
@@ -1512,9 +1692,9 @@ class TaskCommentSerializer(serializers.ModelSerializer):
 
     
     class Meta:
-        model = TaskComment
-        fields = ['id','project_task','sub_task', 'user', 'comment']
-        read_only_fields = ['id', 'user']
+        model = Comment
+        fields = ['id','task','subtask', 'comment','created_by','created_at','modified_by','modified_at']
+        read_only_fields = ['id', 'created_by','created_at','modified_by','modified_at']
 
     def validate(self,attrs):
         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
@@ -1526,21 +1706,22 @@ class TaskCommentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'comment': 'comment is required.'})
         
         task = attrs.get('task',self.instance.task if self.instance else None )
-        sub_task = attrs.get('sub_task',self.instance.sub_task if self.instance else None)
-        if (task is None and sub_task is None) or (
-            task is not None and sub_task is not None
-        ):
-            raise serializers.ValidationError({ 'detail': 'Provide either project_task or sub_task, not both.'})
+        subtask = attrs.get('subtask',self.instance.subtask if self.instance else None)
+        if not task and not subtask:
+            raise serializers.ValidationError({ 'detail': 'Task Id or Subtask Id is required.'})
+        if task and subtask and subtask.task_id != task.id:
+            raise serializers.ValidationError({'detail': 'This Subtask does not belong to the selected Task.'})
         return attrs
 
     def to_representation(self, instance):
+        request = self.context.get('request')
         data = super().to_representation(instance)
 
         task = instance.task
         if task:
             project = task.project
 
-            data['project_task'] = {
+            data['task'] = {
                 'id': task.id,
                 'title': task.title,
                 'project': {
@@ -1549,27 +1730,62 @@ class TaskCommentSerializer(serializers.ModelSerializer):
                 } if project else None
             }
         else:
-            data['project_task']= None
+            data.pop('task',None)
+            # data['task']= None
 
-        sub_task = instance.sub_task
-        if sub_task:
-            data['sub_task'] = {
-                'id': sub_task.id,
-                'title': sub_task.title
+        subtask = instance.subtask
+        if subtask:
+            data['subtask'] = {
+                'id': subtask.id,
+                'title': subtask.title
             }
         else:
-            data['sub_task'] = None
+            data.pop('subtask', None)
+            # data['subtask'] = None
 
-        user = instance.user
-        if user is None:
-            data['user'] = None
-        else:
-            data['user'] = {
-                'id': user.id,
-                'first_name': user.first_name,
-                'last_name': user.last_name,
-                'email': user.email
+        for field in ['created_by', 'modified_by']:
+
+            user = getattr(instance, field)
+
+            if user:
+                data[field] = {
+                    'id': user.id,
+                    'first_name': user.first_name,
+                    'last_name': user.last_name,
+                    'email': user.email,
+                    'profile': {
+                        'id': user.profile.id,
+                        'role': user.profile.role,
+                        'is_default': user.profile.is_default
+                    } if user.profile else None
+                }
+            else:
+                data[field] = None
+
+        if request and request.method == 'POST':
+            data.pop('modified_by', None)
+            data.pop('modified_at', None)
+
+        return {
+            'id': data['id'],
+            'comment': data['comment'],
+            **{
+                key: value
+                for key, value in data.items()
+                if key not in ['id', 'comment']
             }
+        }
+        # user = instance.user
+        # if user is None:
+        #     data['user'] = None
+        # else:
+        #     data['user'] = {
+        #         'id': user.id,
+        #         'first_name': user.first_name,
+        #         'last_name': user.last_name,
+        #         'email': user.email
+        #     }
+        
 
         return data
 
