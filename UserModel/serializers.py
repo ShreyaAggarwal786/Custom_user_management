@@ -1,8 +1,9 @@
 from rest_framework import serializers
 from datetime import date
-from .models import User, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask,Comment
+from .models import User,UserContact, UserAddress, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask,Comment
 from .utils import get_user_role
 from django.utils import timezone
+from django.db import transaction
 
 
 class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
@@ -15,41 +16,100 @@ class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
 USER_FIELDS= [
     'id','username','email','first_name','last_name',
     'profile','date_of_birth','gender','nationality','image',
-    'blood_group','phone','country','permanent_address','current_address',
-    'emergency_contact_name','emergency_contact_number','password',
+    'blood_group','phone','emergency_contact_name','emergency_contact_number','password',
     'emergency_contact_relationship','status','created_by','created_at','modified_by','modified_at'
 ]
 
 
+class StrictContactIDField(serializers.IntegerField):
+    def to_internal_value(self, data):
+        if isinstance(data, bool) or not isinstance(data, int):
+            raise serializers.ValidationError("ID must be a valid integer.")
+        if data <= 0:
+            raise serializers.ValidationError("ID must be a positive integer.")
+        return super().to_internal_value(data)
+
+class UserEmailSerializer(serializers.Serializer):
+    id = StrictContactIDField(required=False)
+    # id = serializers.IntegerField(required=False)
+    email = serializers.EmailField(required=True)
+    is_primary = serializers.BooleanField(required=False)
+
+class UserPhoneSerializer(serializers.Serializer):
+    id = StrictContactIDField(required=False)
+    # id = serializers.IntegerField(required=False)
+    phone = serializers.CharField(max_length=15, required=True)
+    is_primary = serializers.BooleanField(required=False)
+
+class UserAddressSerializer(serializers.Serializer):
+    id = StrictContactIDField(required=False)
+    # id = serializers.IntegerField(required=False)
+    address = serializers.CharField(required=True)
+    city = serializers.CharField(max_length=100, required=True)
+    state = serializers.CharField(max_length=100, required=True)
+    country = serializers.CharField(max_length=100, required=True)
+    zipcode = serializers.CharField(max_length=20, required=True)
+    is_primary = serializers.BooleanField(required=False)
+
 class UserCreateSerializer(serializers.ModelSerializer):
-    email= serializers.EmailField(required=True)
+    # email= serializers.EmailField(required=True)
+    emails = UserEmailSerializer(many=True, required=True)
+    phones = UserPhoneSerializer(many=True, required=False)
+    addresses = UserAddressSerializer(many=True, required=False)
+
     password= serializers.CharField(write_only=True, required= False,allow_blank=False)
     profile= serializers.CharField(required=True)
     # profile= StrictPrimaryKeyRelatedField(queryset=Profile.objects.all(), required=True, allow_null=True)
 
     class Meta:
         model= User
-        fields= USER_FIELDS+ ['password']
+        fields= [
+            'id','emails', 'username', 'first_name', 'last_name',
+            'profile', 'date_of_birth', 'gender', 'nationality',
+            'image', 'blood_group','phones', 'addresses', 'emergency_contact_name',
+            'emergency_contact_number', 'emergency_contact_relationship',
+            'password',  'status', 'created_by', 'created_at','modified_by', 'modified_at'
+        ]
         read_only_fields= ['id','status','created_by','modified_by','created_at','modified_at']
     
-    def create(self, validated_data):
-        password = validated_data.pop('password', None)
-        user = User.objects.create(**validated_data)
-        if password:
-            user.set_password(password)
-            user.save()
-        return user
+    # def create(self, validated_data):
+    #     password = validated_data.pop('password', None)
+    #     user = User.objects.create(**validated_data)
+    #     if password:
+    #         user.set_password(password)
+    #         user.save()
+    #     return user
     
-    def validate_email(self, value):
-        if User.objects.filter(email__iexact=value).exists():
-            raise serializers.ValidationError("A user with this email already exists.")
-        return value
+    # def validate_email(self, value):
+    #     if User.objects.filter(email__iexact=value).exists():
+    #         raise serializers.ValidationError("A user with this email already exists.")
+    #     return value
 
     def validate_username(self, value):
         if value and User.objects.filter(username__iexact=value).exists():
             raise serializers.ValidationError("A user with this username already exists.")
         return value
+    
+    def validate_emails(self, value):
+        if not value:
+            raise serializers.ValidationError("At least one email is required.")
 
+        if any('id' in item for item in value):
+            raise serializers.ValidationError("Email ID is not allowed during user creation.")
+        
+        primary_count = sum(1 for item in value if item.get('is_primary'))
+
+        if primary_count > 1:
+            raise serializers.ValidationError("Only one email can be primary.")
+        
+        primary_email = next(
+            (item['email'] for item in value if item.get('is_primary')),
+            value[0]['email'])
+
+        if User.objects.filter(email__iexact=primary_email).exists():
+            raise serializers.ValidationError("A user with this primary email already exists." )
+
+        return value
     # def validate_profile(self,value):
     #     if not value:
     #         return None
@@ -62,41 +122,113 @@ class UserCreateSerializer(serializers.ModelSerializer):
     #         raise serializers.ValidationError("Profile does not exist.")
     #     return profile
 
+    def validate_phones(self, value):
+        if any('id' in item for item in value):
+            raise serializers.ValidationError("Phone ID is not allowed during user creation.")
+        
+        primary_count = sum(1 for item in value if item.get('is_primary') is True)
+
+        if primary_count > 1:
+            raise serializers.ValidationError("Only one phone number can be primary.")
+
+        return value
+
+    def validate_addresses(self, value):
+        if any('id' in item for item in value):
+            raise serializers.ValidationError("Address ID is not allowed during user creation.")
+       
+        primary_count = sum(1 for item in value if item.get('is_primary') is True)
+
+        if primary_count > 1:
+            raise serializers.ValidationError( "Only one address can be primary.")
+
+        return value
+
     def validate(self, attrs):
         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
         if unknown_fields:
-            raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
+            raise serializers.ValidationError({field: "This field does not exist." for field in unknown_fields})
         
-        required_fields= ['email','profile']
-        errors={}
+        # required_fields= ['email','profile']
+        # errors={}
 
-        for field in required_fields:
-            value= attrs.get(field)
-            if value is None or not str(value).strip():
-                errors[field]= f"{field} is requird."
-        if errors:
-            raise serializers.ValidationError(errors)
+        # for field in required_fields:
+        #     value= attrs.get(field)
+        #     if value is None or not str(value).strip():
+        #         errors[field]= f"{field} is requird."
+        # if errors:
+        #     raise serializers.ValidationError(errors)
         
-        profile_value = self.initial_data.get('profile')
-        if not profile_value.strip():
+        profile_value = str(self.initial_data.get('profile','')).strip()
+        if not profile_value:
             raise serializers.ValidationError({'profile': 'Profile is required.'})
-        if profile_value.strip().isdigit():
+        if profile_value.isdigit():
             profile = Profile.objects.filter(id=int(profile_value)).first()
         else:
             profile = Profile.objects.filter(role__iexact=profile_value.strip()).first()
         if profile is None:
             raise serializers.ValidationError({ 'profile': 'Profile does not exist.'})
         attrs['profile'] = profile
-
         return attrs
-
+    @ transaction.atomic
     def create(self,validated_data):
+        emails = validated_data.pop('emails')
+        phones = validated_data.pop('phones', [])
+        addresses = validated_data.pop('addresses', [])
         password= validated_data.pop("password", None)
+
+        primary_email_data = next(
+            (item for item in emails if item.get('is_primary')),
+            emails[0])
+
+        primary_phone_data = next(
+            (item for item in phones if item.get('is_primary')),
+            phones[0] if phones else None)
+        
+        is_password_default = not bool(password)
         if not password:
-            password= validated_data['email'].split("@")[0]+"@123"            
+            password = primary_email_data['email'].split("@")[0] + "@123"
+
+        validated_data['email'] = primary_email_data['email']
+        validated_data['phone'] = ( primary_phone_data['phone'] if primary_phone_data else None)       
+        validated_data['is_password_default'] = is_password_default
+        
         user= User(**validated_data)
         user.set_password(password)
         user.save()
+
+        for item in emails:
+            UserContact.objects.create(
+                user=user,
+                contact_type=UserContact.ContactType.EMAIL,
+                email=item['email'],
+                is_primary=(item is primary_email_data)
+            )
+
+        for item in phones:
+            UserContact.objects.create(
+                user=user,
+                contact_type=UserContact.ContactType.PHONE,
+                phone=item['phone'],
+                is_primary=(item is primary_phone_data)
+            )
+        primary_address = next(
+            (item for item in addresses if item.get('is_primary')),
+            addresses[0] if addresses else None
+        )
+
+        for item in addresses:
+            UserAddress.objects.create(
+                user=user,
+                address=item['address'],
+                city=item['city'],
+                state=item['state'],
+                country=item['country'],
+                zipcode=item['zipcode'],
+                is_primary=(item is primary_address)
+                    
+                )
+
         return user
 
 class StatusSerializer(serializers.ModelSerializer):
@@ -129,12 +261,62 @@ class UserSerializer(serializers.ModelSerializer):
     profile= serializers.SerializerMethodField() 
     created_by= serializers.SerializerMethodField() 
     modified_by= serializers.SerializerMethodField() 
+
+    emails = serializers.SerializerMethodField()
+    phones = serializers.SerializerMethodField()
+    addresses = serializers.SerializerMethodField()
     password = serializers.CharField(write_only=True,required=False,allow_blank=False)
     class Meta:
         model=User
-        fields= USER_FIELDS
-        read_only_fields= USER_FIELDS
+        fields= [
+            'id','emails', 'username', 'first_name', 'last_name',
+            'profile', 'date_of_birth', 'gender', 'nationality',
+            'image', 'blood_group','phones', 'addresses', 'emergency_contact_name',
+            'emergency_contact_number', 'emergency_contact_relationship',
+            'password',  'status', 'created_by', 'created_at','modified_by', 'modified_at'
+        ]
+        read_only_fields= fields
 
+    def get_emails(self, obj):
+        contacts = obj.contacts.filter( contact_type=UserContact.ContactType.EMAIL)
+
+        return [
+            {
+                'id': item.id,
+                'email': item.email,
+                'is_primary': item.is_primary
+            }
+            for item in contacts
+        ]
+
+    def get_phones(self, obj):
+        contacts = obj.contacts.filter(contact_type=UserContact.ContactType.PHONE)
+
+        return [
+            {
+                'id': item.id,
+                'phone': item.phone,
+                'is_primary': item.is_primary
+            }
+            for item in contacts
+        ]
+
+    def get_addresses(self, obj):
+        addresses = obj.addresses.all()
+
+        return [
+            {
+                'id': item.id,
+                'address': item.address,
+                'city': item.city,
+                'state': item.state,
+                'country': item.country,
+                'zipcode': item.zipcode,
+                'is_primary': item.is_primary
+            }
+            for item in addresses
+        ]
+    
     def get_profile(self,obj):
         if obj.profile is None:
             return None
@@ -186,6 +368,7 @@ class UserSerializer(serializers.ModelSerializer):
             data.pop('modified_at', None)
         return data
 
+
 class UserUpdateSerializer(serializers.ModelSerializer):
 
     profile = serializers.CharField(
@@ -194,63 +377,598 @@ class UserUpdateSerializer(serializers.ModelSerializer):
         error_messages={
             "does_not_exist": "Invalid profile ID. Please provide a valid profile.",
             "incorrect_type": "Profile ID must be a valid integer."
-        })
+        }
+    )
+
+    emails = UserEmailSerializer(many=True, required=False)
+    phones = UserPhoneSerializer(many=True, required=False)
+    addresses = UserAddressSerializer(many=True, required=False)
     password = serializers.CharField(
         write_only=True,
         required=False,
         allow_blank=False
     )
-    class Meta:
-        model= User
-        fields= USER_FIELDS
-        read_only_fields= ['id','status','created_by','created_at','modified_by','modified_at']
 
-    def update(self, instance, validated_data):
-        password = validated_data.pop('password', None)
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-        if password:
-            instance.set_password(password)           
-        instance.save()
-        return instance
-    
-    def validate_email(self,value):
+    class Meta:
+        model = User
+        fields = [
+            'id', 'emails', 'username', 'first_name', 'last_name',
+            'profile', 'date_of_birth', 'gender', 'nationality',
+            'image', 'blood_group', 'phones', 'addresses',
+            'emergency_contact_name', 'emergency_contact_number',
+            'emergency_contact_relationship', 'password', 'status',
+            'created_by', 'created_at', 'modified_by', 'modified_at'
+        ]
+        read_only_fields = [
+            'id', 'status', 'created_by', 'created_at',
+            'modified_by', 'modified_at'
+        ]
+
+    def validate_emails(self, value):
         if not value:
-            return value
-        if User.objects.filter(email__iexact=value).exclude(pk=self.instance.pk).exists():
-            raise serializers.ValidationError("A user with this email already exists.")
+            raise serializers.ValidationError(
+                "At least one email is required."
+            )
+
+        ids = [item['id'] for item in value if 'id' in item]
+
+        if len(ids) != len(set(ids)):
+            raise serializers.ValidationError(
+                "Duplicate email IDs are not allowed."
+            )
+
+        primary_count = sum(
+            1 for item in value if item.get('is_primary') is True
+        )
+
+        if primary_count > 1:
+            raise serializers.ValidationError(
+                "Only one email can be primary."
+            )
+
+        contacts = UserContact.objects.filter(
+            user=self.instance,
+            contact_type=UserContact.ContactType.EMAIL
+        )
+
+        for item in value:
+            if 'id' in item:
+                if not contacts.filter(id=item['id']).exists():
+                    raise serializers.ValidationError(
+                        f"Invalid email ID: {item['id']}."
+                    )
+            elif not item.get('email'):
+                raise serializers.ValidationError(
+                    "Email is required when creating a new email contact."
+                )
+
+        primary_item = next(
+            (item for item in value if item.get('is_primary') is True),
+            None
+        )
+
+        if primary_item:
+            selected_contact = (
+                contacts.filter(id=primary_item['id']).first()
+                if primary_item.get('id') else None
+            )
+
+            primary_email = (
+                primary_item.get('email')
+                or (selected_contact.email if selected_contact else None)
+            )
+
+        else:
+            current_primary = contacts.filter(is_primary=True).first()
+
+            if current_primary:
+                current_item = next(
+                    (
+                        item for item in value
+                        if item.get('id') == current_primary.id
+                    ),
+                    None
+                )
+
+                if current_item and current_item.get('is_primary') is False:
+                    replacement_item = next(
+                        (
+                            item for item in value
+                            if item.get('id') != current_primary.id
+                        ),
+                        None
+                    )
+
+                    if replacement_item:
+                        replacement_contact = (
+                            contacts.filter(
+                                id=replacement_item['id']
+                            ).first()
+                            if replacement_item.get('id') else None
+                        )
+
+                        primary_email = (
+                            replacement_item.get('email')
+                            or (
+                                replacement_contact.email
+                                if replacement_contact else None
+                            )
+                        )
+                    else:
+                        replacement_contact = contacts.exclude(
+                            id=current_primary.id
+                        ).first()
+
+                        if replacement_contact is None:
+                            raise serializers.ValidationError(
+                                "At least one primary email must remain."
+                            )
+
+                        primary_email = replacement_contact.email
+
+                else:
+                    primary_email = current_primary.email
+
+                    if current_item and current_item.get('email'):
+                        primary_email = current_item['email']
+
+            else:
+                first_item = value[0]
+
+                first_contact = (
+                    contacts.filter(id=first_item['id']).first()
+                    if first_item.get('id') else None
+                )
+
+                primary_email = (
+                    first_item.get('email')
+                    or (first_contact.email if first_contact else None)
+                )
+
+        if not primary_email:
+            raise serializers.ValidationError(
+                "At least one primary email must remain."
+            )
+
+        if User.objects.filter(
+            email__iexact=primary_email
+        ).exclude(pk=self.instance.pk).exists():
+            raise serializers.ValidationError(
+                "A user with this primary email already exists."
+            )
+
+        return value
+
+    def validate_phones(self, value):
+        ids = [item['id'] for item in value if 'id' in item]
+
+        if len(ids) != len(set(ids)):
+            raise serializers.ValidationError(
+                "Duplicate phone IDs are not allowed."
+            )
+
+        primary_count = sum(
+            1 for item in value if item.get('is_primary') is True
+        )
+
+        if primary_count > 1:
+            raise serializers.ValidationError(
+                "Only one phone number can be primary."
+            )
+
+        contacts = UserContact.objects.filter(
+            user=self.instance,
+            contact_type=UserContact.ContactType.PHONE
+        )
+
+        for item in value:
+            if 'id' in item:
+                if not contacts.filter(id=item['id']).exists():
+                    raise serializers.ValidationError(
+                        f"Invalid phone ID: {item['id']}."
+                    )
+            elif not item.get('phone'):
+                raise serializers.ValidationError(
+                    "Phone is required when creating a new phone contact."
+                )
+
+        return value
+
+    def validate_addresses(self, value):
+        ids = [item['id'] for item in value if 'id' in item]
+
+        if len(ids) != len(set(ids)):
+            raise serializers.ValidationError(
+                "Duplicate address IDs are not allowed."
+            )
+
+        primary_count = sum(
+            1 for item in value if item.get('is_primary') is True
+        )
+
+        if primary_count > 1:
+            raise serializers.ValidationError(
+                "Only one address can be primary."
+            )
+
+        required_address_fields = [
+            'address', 'city', 'state', 'country', 'zipcode'
+        ]
+
+        for item in value:
+            if 'id' in item:
+                if not UserAddress.objects.filter(
+                    id=item['id'],
+                    user=self.instance
+                ).exists():
+                    raise serializers.ValidationError(
+                        f"Invalid address ID: {item['id']}."
+                    )
+
+            elif any(not item.get(field) for field in required_address_fields):
+                raise serializers.ValidationError(
+                    "All address fields are required when creating a new address."
+                )
+
         return value
 
     def validate(self, attrs):
         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
+
         if unknown_fields:
-            raise serializers.ValidationError({field: "This field does not exist."for field in unknown_fields})
-        
+            raise serializers.ValidationError({
+                field: "This field does not exist."
+                for field in unknown_fields
+            })
+
         if "username" in self.initial_data:
-            raise serializers.ValidationError({"username": "Username cannot be updated."})
+            raise serializers.ValidationError({
+                "username": "Username cannot be updated."
+            })
+
         if "email" in self.initial_data:
-            raise serializers.ValidationError({"detail": "Email cannot be updated."})
+            raise serializers.ValidationError({
+                "detail": "Email cannot be updated."
+            })
+
+        if "phone" in self.initial_data:
+            raise serializers.ValidationError({
+                "detail": "Phone cannot be updated directly. Use phones."
+            })
+
         if "status" in self.initial_data:
-            raise serializers.ValidationError({"status": "Status cannot be updated."})
-        if "email" in attrs and not attrs["email"] :
-            raise serializers.ValidationError({"email": "email cannot be empty."})
+            raise serializers.ValidationError({
+                "status": "Status cannot be updated."
+            })
+
         if "profile" in attrs and attrs["profile"] is None:
-            raise serializers.ValidationError({"profile":"profile cannot be empty."})
+            raise serializers.ValidationError({
+                "profile": "profile cannot be empty."
+            })
+
         if 'profile' in attrs:
             profile_value = str(attrs['profile']).strip()
 
             if not profile_value:
-                raise serializers.ValidationError({ 'profile': 'Profile cannot be empty.'})
+                raise serializers.ValidationError({
+                    'profile': 'Profile cannot be empty.'
+                })
+
             if profile_value.isdigit():
-                profile = Profile.objects.filter(id=int(profile_value)).first()
+                profile = Profile.objects.filter(
+                    id=int(profile_value)
+                ).first()
             else:
-                profile = Profile.objects.filter(role__iexact=profile_value).first()
+                profile = Profile.objects.filter(
+                    role__iexact=profile_value
+                ).first()
 
             if profile is None:
-                raise serializers.ValidationError({'profile': 'Profile does not exist.'})
+                raise serializers.ValidationError({
+                    'profile': 'Profile does not exist.'
+                })
+
             attrs['profile'] = profile
 
         return attrs
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        emails = validated_data.pop('emails', None)
+        phones = validated_data.pop('phones', None)
+        addresses = validated_data.pop('addresses', None)
+        password = validated_data.pop('password', None)
+
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+
+        if password:
+            instance.set_password(password)
+            instance.is_password_default = False
+        instance.save()
+
+        if emails is not None:
+            self.update_emails(instance, emails)
+
+        if phones is not None:
+            self.update_phones(instance, phones)
+
+        if addresses is not None:
+            self.update_addresses(instance, addresses)
+
+        return instance
+
+    def update_emails(self, instance, emails):
+        old_email = instance.email
+        contacts = UserContact.objects.filter(
+            user=instance,
+            contact_type=UserContact.ContactType.EMAIL
+        )
+        current_primary = contacts.filter(is_primary=True).first()
+        primary_item = next(
+            (item for item in emails if item.get('is_primary') is True),
+            None
+        )
+
+        replacement_contact = None
+
+        if primary_item is None and current_primary:
+            current_item = next(
+                (
+                    item for item in emails
+                    if item.get('id') == current_primary.id
+                ),
+                None
+            )
+
+            if current_item and current_item.get('is_primary') is False:
+                replacement_item = next(
+                    (
+                        item for item in emails
+                        if item.get('id') != current_primary.id
+                    ),
+                    None
+                )
+
+                if replacement_item:
+                    primary_item = replacement_item
+                else:
+                    replacement_contact = contacts.exclude(
+                        id=current_primary.id
+                    ).first()
+
+                    if replacement_contact is None:
+                        raise serializers.ValidationError({
+                            "emails": "At least one primary email must remain."
+                        })
+
+            elif current_item:
+                primary_item = current_item
+
+            else:
+                replacement_contact = current_primary
+
+        for item in emails:
+            contact_id = item.get('id')
+
+            if contact_id:
+                contact = contacts.get(id=contact_id)
+
+                if 'email' in item:
+                    contact.email = item['email']
+
+            else:
+                contact = UserContact(
+                    user=instance,
+                    contact_type=UserContact.ContactType.EMAIL,
+                    email=item['email']
+                )
+
+            contact.save()
+
+            if item is primary_item:
+                replacement_contact = contact
+
+        if primary_item is None and current_primary is None and emails:
+            first_item = emails[0]
+
+            replacement_contact = (
+                contacts.filter(id=first_item.get('id')).first()
+                if first_item.get('id')
+                else contacts.order_by('id').first()
+            )
+
+        contacts.update(is_primary=False)
+
+        if replacement_contact:
+            replacement_contact.is_primary = True
+            replacement_contact.save(update_fields=['is_primary'])
+
+        primary_contact = contacts.filter(is_primary=True).first()
+
+        if primary_contact:
+            instance.email = primary_contact.email
+            instance.save(update_fields=['email'])
+
+            if instance.is_password_default and old_email != instance.email:
+                new_password = instance.email.split("@")[0] + "@123"
+                instance.set_password(new_password)
+                instance.save(update_fields=['password'])
+        
+
+    def update_phones(self, instance, phones):
+        if not phones:
+            return
+
+        contacts = UserContact.objects.filter(
+            user=instance,
+            contact_type=UserContact.ContactType.PHONE
+        )
+
+        current_primary = contacts.filter(is_primary=True).first()
+
+        primary_item = next(
+            (item for item in phones if item.get('is_primary') is True),
+            None
+        )
+
+        replacement_contact = None
+
+        if primary_item is None and current_primary:
+            current_item = next(
+                (
+                    item for item in phones
+                    if item.get('id') == current_primary.id
+                ),
+                None
+            )
+
+            if current_item and current_item.get('is_primary') is False:
+                replacement_item = next(
+                    (
+                        item for item in phones
+                        if item.get('id') != current_primary.id
+                    ),
+                    None
+                )
+
+                if replacement_item:
+                    primary_item = replacement_item
+                else:
+                    replacement_contact = contacts.exclude(
+                        id=current_primary.id
+                    ).first()
+
+            elif current_item:
+                primary_item = current_item
+
+            else:
+                replacement_contact = current_primary
+
+        for item in phones:
+            contact_id = item.get('id')
+
+            if contact_id:
+                contact = contacts.get(id=contact_id)
+
+                if 'phone' in item:
+                    contact.phone = item['phone']
+
+            else:
+                contact = UserContact(
+                    user=instance,
+                    contact_type=UserContact.ContactType.PHONE,
+                    phone=item['phone']
+                )
+
+            contact.save()
+
+            if item is primary_item:
+                replacement_contact = contact
+
+        if primary_item is None and current_primary is None:
+            first_item = phones[0]
+
+            replacement_contact = (
+                contacts.filter(id=first_item.get('id')).first()
+                if first_item.get('id')
+                else contacts.order_by('id').first()
+            )
+
+        contacts.update(is_primary=False)
+
+        if replacement_contact:
+            replacement_contact.is_primary = True
+            replacement_contact.save(update_fields=['is_primary'])
+
+        primary_contact = contacts.filter(is_primary=True).first()
+
+        instance.phone = (
+            primary_contact.phone if primary_contact else None
+        )
+
+        instance.save(update_fields=['phone'])
+
+    def update_addresses(self, instance, addresses):
+        if not addresses:
+            return
+
+        current_addresses = UserAddress.objects.filter(user=instance)
+
+        current_primary = current_addresses.filter(
+            is_primary=True
+        ).first()
+
+        primary_item = next(
+            (item for item in addresses if item.get('is_primary') is True),
+            None
+        )
+
+        replacement_address = None
+
+        if primary_item is None and current_primary:
+            current_item = next(
+                (
+                    item for item in addresses
+                    if item.get('id') == current_primary.id
+                ),
+                None
+            )
+
+            if current_item and current_item.get('is_primary') is False:
+                replacement_item = next(
+                    (
+                        item for item in addresses
+                        if item.get('id') != current_primary.id
+                    ),
+                    None
+                )
+
+                if replacement_item:
+                    primary_item = replacement_item
+                else:
+                    replacement_address = current_addresses.exclude(
+                        id=current_primary.id
+                    ).first()
+
+            elif current_item:
+                primary_item = current_item
+
+            else:
+                replacement_address = current_primary
+
+        for item in addresses:
+            address_id = item.get('id')
+
+            if address_id:
+                address = current_addresses.get(id=address_id)
+            else:
+                address = UserAddress(user=instance)
+
+            for field in ['address', 'city', 'state', 'country', 'zipcode']:
+                if field in item:
+                    setattr(address, field, item[field])
+
+            address.save()
+
+            if item is primary_item:
+                replacement_address = address
+
+        if primary_item is None and current_primary is None and addresses:
+            first_item = addresses[0]
+
+            replacement_address = (
+                current_addresses.filter(id=first_item.get('id')).first()
+                if first_item.get('id')
+                else current_addresses.order_by('id').first()
+            )
+
+        current_addresses.update(is_primary=False)
+
+        if replacement_address:
+            replacement_address.is_primary = True
+            replacement_address.save(update_fields=['is_primary'])
+        
 
 #profile
 class ProfileSerializer(serializers.ModelSerializer):

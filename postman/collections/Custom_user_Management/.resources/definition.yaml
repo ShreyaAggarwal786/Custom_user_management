@@ -9,3 +9,6 @@ variables:
   - key: json_web_token_07w1
     secret: true
     disabled: false
+  - key: json_web_token_19pm
+    secret: true
+    disabled: false

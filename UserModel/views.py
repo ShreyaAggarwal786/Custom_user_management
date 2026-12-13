@@ -14,7 +14,7 @@ from django.core.mail import send_mail
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.db.models.deletion import ProtectedError
-from .models import  User, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask, Comment
+from .models import  User,UserContact, UserAddress, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask, Comment
 from .serializers import(
     UserCreateSerializer,UserSerializer,UserUpdateSerializer,ProfileSerializer,
     StatusSerializer,ForgotPasswordSerializer,ResetPasswordSerializer,
@@ -342,6 +342,130 @@ class UserDetailView(APIView):
             return Response({"detail": "Password is updated."},status=status.HTTP_200_OK)
         return Response(UserSerializer(user, context={"request":request}).data)
 
+    def delete(self, request, id):
+        user = self.get_object(id)
+
+        if user.status == User.Status.INACTIVE:
+            return Response({"detail": "User is deleted."},status=status.HTTP_400_BAD_REQUEST)
+
+        has_admin_access = (
+            request.user.profile is not None and
+            request.user.profile.role.lower() in ["super admin", "admin"]
+        )
+
+        if not has_admin_access and user.id != request.user.id:
+            return Response({"detail": "You can only delete your own contact details."},status=status.HTTP_403_FORBIDDEN)
+
+        if admin_cannot_access_user(request, user):
+            return Response({"detail": "Admin cannot delete Super Admin data."},status=status.HTTP_403_FORBIDDEN)
+
+        emails = request.data.get("emails", [])
+        phones = request.data.get("phones", [])
+        addresses = request.data.get("addresses", [])
+
+        if not emails and not phones and not addresses:
+            return Response({"detail": "At least one contact ID is required."},status=status.HTTP_400_BAD_REQUEST)
+
+        if not all(isinstance(value, list) for value in [emails, phones, addresses]):
+            return Response({"detail": "Emails, phones and addresses must be lists of IDs."},status=status.HTTP_400_BAD_REQUEST )
+        for field, ids in [
+            ("emails", emails),
+            ("phones", phones),
+            ("addresses", addresses)
+        ]:
+            if any(
+                isinstance(item, bool) or not isinstance(item, int) or item <= 0
+                for item in ids
+            ):
+                return Response({field: "IDs must be positive integers."},status=status.HTTP_400_BAD_REQUEST)
+
+            if len(ids) != len(set(ids)):
+                return Response({field: "Duplicate IDs are not allowed."},status=status.HTTP_400_BAD_REQUEST)
+        
+        try:
+            with transaction.atomic():
+
+                # Validate email IDs
+                email_queryset = UserContact.objects.filter(user=user,contact_type=UserContact.ContactType.EMAIL)
+
+                selected_emails = email_queryset.filter(id__in=emails)
+
+                if selected_emails.count() != len(set(emails)):
+                    return Response({"emails": "Invalid email IDs."},status=status.HTTP_400_BAD_REQUEST)
+
+                remaining_emails = email_queryset.exclude(id__in=emails)
+
+                if emails and not remaining_emails.exists():
+                    return Response({"emails": "At least one email must remain for login."},status=status.HTTP_400_BAD_REQUEST)
+
+                # Validate phone IDs
+                phone_queryset = UserContact.objects.filter(user=user,contact_type=UserContact.ContactType.PHONE)
+
+                selected_phones = phone_queryset.filter(id__in=phones)
+
+                if selected_phones.count() != len(set(phones)):
+                    return Response({"phones": "Invalid phone IDs."},status=status.HTTP_400_BAD_REQUEST)
+
+                # Validate address IDs
+                address_queryset = UserAddress.objects.filter(user=user)
+                selected_addresses = address_queryset.filter(id__in=addresses)
+                if selected_addresses.count() != len(set(addresses)):
+                    return Response({"addresses": "Invalid address IDs."},status=status.HTTP_400_BAD_REQUEST)
+
+                # Delete emails
+                if emails:
+                    selected_emails.delete()
+
+                    primary_email = remaining_emails.filter(is_primary=True).first()
+
+                    if not primary_email:
+                        primary_email = remaining_emails.first()
+                        primary_email.is_primary = True
+                        primary_email.save(update_fields=["is_primary"])
+
+                    user.email = primary_email.email
+                    user.save(update_fields=["email"])
+
+                # Delete phones
+                if phones:
+                    selected_phones.delete()
+
+                    remaining_phones = phone_queryset.exclude(id__in=phones)
+
+                    primary_phone = remaining_phones.filter(is_primary=True).first()
+
+                    if not primary_phone:
+                        primary_phone = remaining_phones.first()
+
+                        if primary_phone:
+                            primary_phone.is_primary = True
+                            primary_phone.save(update_fields=["is_primary"])
+
+                    user.phone = primary_phone.phone if primary_phone else None
+                    user.save(update_fields=["phone"])
+
+                # Delete addresses
+                if addresses:
+                    selected_addresses.delete()
+
+                    remaining_addresses = address_queryset.exclude(id__in=addresses)
+
+                    primary_address = remaining_addresses.filter(is_primary=True).first()
+
+                    if not primary_address:
+                        primary_address = remaining_addresses.first()
+
+                        if primary_address:
+                            primary_address.is_primary = True
+                            primary_address.save(update_fields=["is_primary"])
+
+            return Response(
+                {
+                    "detail": "Contact details deleted successfully.",
+                    "user": UserSerializer(user, context={"request": request}).data},status=status.HTTP_200_OK)
+
+        except Exception :
+            return Response({"detail": "Something went wrong while deleting contact details."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 #profile
@@ -572,7 +696,8 @@ class ResetPasswordView(APIView):
         verify_otp(user, data["otp"], PASSWORD_RESET)
 
         user.set_password(data["new_password"])
-        user.save(update_fields=["password"])
+        user.is_password_default = False
+        user.save(update_fields=["password","is_password_default"])
 
         return Response({"detail": "Password reset successfully."})  
 

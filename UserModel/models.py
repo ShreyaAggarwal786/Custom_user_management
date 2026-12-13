@@ -1,6 +1,6 @@
 
 from django.contrib.auth.models import AbstractUser
-from django.db import models
+from django.db import models, transaction
 from django.conf import settings
 from django.db.models.functions import Lower
 
@@ -65,19 +65,86 @@ class User(AbstractUser, BaseModel):
     image= models.ImageField(upload_to= "Profile_images/", null= True, blank=True)
     blood_group= models.CharField(max_length=3, choices=Blood_Group.choices, blank=True, null=True)
     phone= models.CharField(max_length=15,blank= True, null=True)
-    country= models.CharField(max_length=100, blank=True,null=True)
-    permanent_address= models.TextField( blank=True,  null=True)
-    current_address=models.TextField( blank=True,  null=True)
+    # country= models.CharField(max_length=100, blank=True,null=True)
+    # permanent_address= models.TextField( blank=True,  null=True)
+    # current_address=models.TextField( blank=True,  null=True)
     emergency_contact_name= models.CharField(max_length=50, blank=True, null=True)
     emergency_contact_number= models.CharField(max_length=15, blank= True,  null=True)
     emergency_contact_relationship= models.CharField(max_length= 50, blank=True,  null=True)
     status= models.CharField(max_length=10, choices=Status.choices, default= Status.ACTIVE, blank= True, null=True)
-    
+    is_password_default = models.BooleanField(default=True)
     otp_code= models.JSONField(default=dict, blank=True,  null=True)
     otp_request_timestamps= models.JSONField(default=list, blank=True, null=True)
 
     def __str__(self):
         return self.email or f"User.{self.pk}"
+
+class UserContact(models.Model):
+    class ContactType(models.TextChoices):
+        EMAIL = "email", "Email"
+        PHONE = "phone", "Phone"
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name="contacts",
+        null=True,
+        blank=True
+    )
+
+    contact_type = models.CharField(max_length=10,choices=ContactType.choices)
+    email = models.EmailField(blank=True, null=True)
+    phone = models.CharField(max_length=15, blank=True, null=True)
+    is_primary = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "contact_type"],
+                condition=models.Q(is_primary=True),
+                name="unique_primary_user_contact"
+            ),
+            models.CheckConstraint(
+                condition=(models.Q(contact_type="email",email__isnull=False,phone__isnull=True) & ~models.Q(email="")) |
+                (models.Q(contact_type="phone",phone__isnull=False,email__isnull=True) & ~models.Q(phone="")),
+                name="valid_user_contact_type"
+            )
+        ]
+
+
+    def __str__(self):
+        return self.email or self.phone or f"Contact.{self.pk}"
+
+class UserAddress(models.Model):
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name="addresses",
+        null=True,
+        blank=True
+    )
+
+    address = models.TextField()
+    city = models.CharField(max_length=100)
+    state = models.CharField(max_length=100)
+    country = models.CharField(max_length=100)
+    zipcode = models.CharField(max_length=20)
+    is_primary = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=models.Q(is_primary=True),
+                name="unique_primary_user_address"
+            )
+        ]
+
+    def __str__(self):
+        return self.address or f"Address.{self.pk}"
 
 class Profile(BaseModel):
         role= models.CharField(max_length=50, blank=True, null=True)
@@ -213,7 +280,7 @@ class ProjectMapping(BaseModel):
         blank=True
     )
     assigned_by = models.JSONField(default=dict, blank=True)
-    assigned_at = models.JSONField(default=dict, blank=True)
+    assigned_at = models.DateTimeField(null=True, blank=True)
 
     # assigned_developers = models.JSONField(default=dict, blank=True)
     # assigned_by = models.ForeignKey(
