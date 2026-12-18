@@ -64,12 +64,12 @@ class User(AbstractUser, BaseModel):
     nationality= models.CharField(max_length= 70, blank=True, null=True)
     image= models.ImageField(upload_to= "Profile_images/", null= True, blank=True)
     blood_group= models.CharField(max_length=3, choices=Blood_Group.choices, blank=True, null=True)
-    phone= models.CharField(max_length=15,blank= True, null=True)
+    # phone= models.CharField(max_length=15,blank= True, null=True)
     # country= models.CharField(max_length=100, blank=True,null=True)
     # permanent_address= models.TextField( blank=True,  null=True)
     # current_address=models.TextField( blank=True,  null=True)
     emergency_contact_name= models.CharField(max_length=50, blank=True, null=True)
-    emergency_contact_number= models.CharField(max_length=15, blank= True,  null=True)
+    emergency_contact_number= models.BigIntegerField( blank= True,  null=True)
     emergency_contact_relationship= models.CharField(max_length= 50, blank=True,  null=True)
     status= models.CharField(max_length=10, choices=Status.choices, default= Status.ACTIVE, blank= True, null=True)
     is_password_default = models.BooleanField(default=True)
@@ -77,7 +77,7 @@ class User(AbstractUser, BaseModel):
     otp_request_timestamps= models.JSONField(default=list, blank=True, null=True)
 
     def __str__(self):
-        return self.email or f"User.{self.pk}"
+        return self.username or f"User.{self.pk}"
 
 class UserContact(models.Model):
     class ContactType(models.TextChoices):
@@ -94,7 +94,7 @@ class UserContact(models.Model):
 
     contact_type = models.CharField(max_length=10,choices=ContactType.choices)
     email = models.EmailField(blank=True, null=True)
-    phone = models.CharField(max_length=15, blank=True, null=True)
+    phone = models.BigIntegerField( blank=True, null=True)
     is_primary = models.BooleanField(default=False)
 
     class Meta:
@@ -105,9 +105,19 @@ class UserContact(models.Model):
                 condition=models.Q(is_primary=True),
                 name="unique_primary_user_contact"
             ),
+            models.UniqueConstraint(
+                Lower("email"),
+                condition=models.Q(contact_type="email"),
+                name="unique_user_contact_email"
+            ),
+            models.UniqueConstraint(
+                fields=["phone"],
+                condition=models.Q(contact_type="phone"),
+                name="unique_user_contact_phone"
+            ),
             models.CheckConstraint(
                 condition=(models.Q(contact_type="email",email__isnull=False,phone__isnull=True) & ~models.Q(email="")) |
-                (models.Q(contact_type="phone",phone__isnull=False,email__isnull=True) & ~models.Q(phone="")),
+                (models.Q(contact_type="phone",phone__isnull=False,email__isnull=True)),
                 name="valid_user_contact_type"
             )
         ]

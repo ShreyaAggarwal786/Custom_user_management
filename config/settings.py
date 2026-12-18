@@ -164,13 +164,18 @@ REST_FRAMEWORK= {
     "DEFAULT_PERMISSION_CLASSES":(
         "rest_framework.permissions.IsAuthenticated",
     ),
+    # 'DEFAULT_PARSER_CLASSES': [
+    #     'UserModel.parsers.CustomJSONParser',
+    #     'rest_framework.parsers.FormParser',
+    #     'rest_framework.parsers.MultiPartParser',
+    # ],
 }
 
 from datetime import timedelta
 
 SIMPLE_JWT= {
-    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=60),
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
+    "ACCESS_TOKEN_LIFETIME": timedelta(hours=12),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=2),
 }
 
 

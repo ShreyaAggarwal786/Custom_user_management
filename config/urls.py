@@ -18,7 +18,14 @@ Including another URLconf
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
-from django.urls import include, path
+from django.urls import include, path, re_path
+from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+
+
+@csrf_exempt
+def invalid_url(request, path=None):
+    return JsonResponse({ "error": "Invalid URL. Please provide a valid API endpoint."},status=404)
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -27,5 +34,7 @@ urlpatterns = [
    
 ]+ static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
+# Invalid URL handler
+urlpatterns.append(re_path(r'^(?P<path>.*)$', invalid_url))
 
 

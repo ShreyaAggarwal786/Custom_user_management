@@ -11,7 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from .models import User
+from .models import User,UserContact
 VERIFY= "verify"
 PASSWORD_RESET = "password_reset"
 
@@ -24,11 +24,20 @@ OTP_LIMIT_MESSAGE= (
 
 
 def _mail(user, subject,body):
+    primary_email = user.contacts.filter(
+        contact_type=UserContact.ContactType.EMAIL,
+        is_primary=True
+    ).values_list("email", flat=True).first()
+
+    if not primary_email:
+        raise ValidationError({
+            "email": "Primary email is not configured for this user."
+        })
     send_mail(
         subject,
         f"Hi {user.first_name or user.username}, \n\n{body}",
         settings.DEFAULT_FROM_EMAIL,
-        [user.email],
+        [primary_email],
         fail_silently= False,
     )
 
@@ -186,31 +195,23 @@ def verify_otp(user, code, purpose):
         _clear_otp(locked)
 
 
-# def get_user_role(user):
-    
-#     if user.profile and user.profile.role:
-#         return user.profile.role.lower()
-#     return ""
+
 
 def get_user_role(user):
     if user is None:
         return None
-
     if user.profile:
         return user.profile.role.lower()
-
     return None
+
 def is_super_admin_related_user(user):
     if not user:
         return False
-
     if get_user_role(user) == "super admin":
         return True
-
     if user.created_by:
         if get_user_role(user.created_by) == "super admin":
             return True
-
     return False
 
 
@@ -219,3 +220,96 @@ def admin_cannot_access_user(request, target_user):
         get_user_role(request.user) == "admin"
         and is_super_admin_related_user(target_user)
     )
+
+
+def has_current_project_access(user, project):
+    from .models import ProjectMapping, ProjectTask, SubTask
+
+    if not user or not project or project.is_deleted:
+        return False
+
+    role = get_user_role(user)
+
+    if role == "super admin" or role == "admin":
+        return True
+
+    if role == "manager":
+        return project.manager_id == user.id
+
+    mapping = ProjectMapping.objects.filter(
+        project=project,
+        assigned_to=user
+    ).first()
+
+    if not mapping:
+        return False
+
+    if role == "team leader":
+        return True
+
+    if role != "developer":
+        return False
+
+    assigner_ids = []
+
+    mapping_assigner = (mapping.assigned_by or {}).get(str(user.id))
+
+    if mapping_assigner:
+        assigner_ids.append(mapping_assigner)
+
+    task_assigners = ProjectTask.objects.filter(
+        project=project,
+        assign_to=user,
+        is_deleted=False,
+        assign_by__isnull=False
+    ).values_list("assign_by_id", flat=True)
+
+    subtask_assigners = SubTask.objects.filter(
+        task__project=project,
+        assign_to=user,
+        is_deleted=False,
+        task__is_deleted=False,
+        assign_by__isnull=False
+    ).values_list("assign_by_id", flat=True)
+
+    assigner_ids.extend(task_assigners)
+    assigner_ids.extend(subtask_assigners)
+
+    for assigner_id in set(assigner_ids):
+        assigner = User.objects.select_related("profile").filter(
+            id=assigner_id,
+            status="active"
+        ).first()
+
+        if not assigner:
+            continue
+
+        assigner_role = get_user_role(assigner)
+
+        if (
+            assigner_role == "manager"
+            and project.manager_id == assigner.id
+        ):
+            return True
+
+        if (
+            assigner_role == "team leader"
+            and ProjectMapping.objects.filter(
+                project=project,
+                assigned_to=assigner
+            ).exists()
+        ):
+            return True
+
+    return False
+
+
+def get_primary_email(user):
+    if user is None:
+        return None
+
+    return UserContact.objects.filter(
+        user=user,
+        contact_type=UserContact.ContactType.EMAIL,
+        is_primary=True
+    ).values_list("email", flat=True).first()

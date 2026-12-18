@@ -1,4 +1,17 @@
 $kind: http-request
-url: ""
-method: GET
+url: " http://127.0.0.1:8000/api/mass-delete/"
+method: POST
+body:
+  type: json
+  content: "{\r
+
+    \    \"model\": \"user\",\r
+
+    \    \"ids\":[22,23]\r
+
+    }"
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_19o0}}"
 order: 1000
