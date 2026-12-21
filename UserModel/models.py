@@ -80,45 +80,51 @@ class User(AbstractUser, BaseModel):
         return self.username or f"User.{self.pk}"
 
 class UserContact(models.Model):
-    class ContactType(models.TextChoices):
-        EMAIL = "email", "Email"
-        PHONE = "phone", "Phone"
+    # class ContactType(models.TextChoices):
+    #     EMAIL = "email", "Email"
+    #     PHONE = "phone", "Phone"
 
-    user = models.ForeignKey(
-        User,
-        on_delete=models.SET_NULL,
-        related_name="contacts",
-        null=True,
-        blank=True
-    )
-
-    contact_type = models.CharField(max_length=10,choices=ContactType.choices)
+    user = models.ForeignKey( User, on_delete=models.SET_NULL, related_name="contacts", null=True,  blank=True)
+    # contact_type = models.CharField(max_length=10,choices=ContactType.choices)
     email = models.EmailField(blank=True, null=True)
-    phone = models.BigIntegerField( blank=True, null=True)
+    phone = models.CharField(max_length=15, blank=True, null=True)
     is_primary = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["user", "contact_type"],
-                condition=models.Q(is_primary=True),
-                name="unique_primary_user_contact"
-            ),
-            models.UniqueConstraint(
                 Lower("email"),
-                condition=models.Q(contact_type="email"),
+                condition=models.Q(email__isnull=False) & ~models.Q(email=""),
                 name="unique_user_contact_email"
             ),
             models.UniqueConstraint(
                 fields=["phone"],
-                condition=models.Q(contact_type="phone"),
+                condition=models.Q(phone__isnull=False) & ~models.Q(phone=""),
                 name="unique_user_contact_phone"
             ),
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=(
+                    models.Q(is_primary=True)),
+                    # & ~models.Q(email__isnull=True)
+                    # & ~models.Q(email="")),
+                name="unique_primary_user_email"
+            ),
             models.CheckConstraint(
-                condition=(models.Q(contact_type="email",email__isnull=False,phone__isnull=True) & ~models.Q(email="")) |
-                (models.Q(contact_type="phone",phone__isnull=False,email__isnull=True)),
-                name="valid_user_contact_type"
+                condition=(
+                    models.Q(is_primary=False) |
+                    (
+                        models.Q(email__isnull=False) &
+                        ~models.Q(email="")
+                    )
+                ),
+                name="primary_contact_must_have_email"
+            ),
+            models.CheckConstraint(
+                condition=(models.Q(email__isnull=False) & ~models.Q(email="")) |
+                (models.Q(phone__isnull=False) & ~models.Q(phone="")),
+                name="valid_user_contact"
             )
         ]
 

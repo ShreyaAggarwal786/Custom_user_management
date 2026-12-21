@@ -9,10 +9,11 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, F
 from .utils import has_current_project_access
 from django.core.mail import send_mail
 from django.utils import timezone
+from .permissions import DynamicPermission
 from django.utils.dateparse import parse_date
 from django.db.models.deletion import ProtectedError
 from .models import  User,UserContact, UserAddress, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask, Comment
@@ -113,8 +114,6 @@ class StatusDetailView(APIView):
         role = get_user_role(request.user)
         if role not in ['super admin', 'admin', 'manager']:
             return Response({"detail": "You do not have permission to update statuses."},status=status.HTTP_403_FORBIDDEN)
-        # if status_obj.is_default:
-        #     return Response({"detail": "Default status cannot be modified."},status=status.HTTP_400_BAD_REQUEST)
         
         creator_role = (get_user_role(status_obj.created_by)if status_obj.created_by else "")
         if role == "admin" and creator_role == "super admin":
@@ -133,8 +132,6 @@ class StatusDetailView(APIView):
 
         if role not in ['super admin', 'admin', 'manager']:
             return Response({"detail": "You do not have permission to delete statuses."},status=status.HTTP_403_FORBIDDEN)
-        # if status_obj.is_default:
-        #     return Response({"detail": "Default status cannot be deleted."},status=status.HTTP_400_BAD_REQUEST)
         creator_role = (get_user_role(status_obj.created_by)if status_obj.created_by else "")
         if role == "admin" and creator_role == "super admin":
             return Response({"detail": "Admin cannot delete Super Admin-created data."},status=status.HTTP_403_FORBIDDEN)
@@ -148,21 +145,15 @@ class StatusDetailView(APIView):
         return Response({"detail": "Status deleted successfully."},status=status.HTTP_200_OK)
 
 class UserListCreateView(APIView):
-    permission_classes=[IsAuthenticated]
+    permission_classes=[IsAuthenticated,DynamicPermission]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+    permission_model = "user"
 
     def get(self,request):
         users=User.objects.order_by('id')
         role = get_user_role(request.user)
         if role not in ["super admin", "admin"]:
             users = users.filter(id=request.user.id)
-
-        # if role == "admin":
-        #     users = users.exclude(profile__role__iexact="Super Admin").exclude(
-        #         created_by__profile__role__iexact="Super Admin")
-        # elif role != "super admin":
-        #     users = users.filter(id=request.user.id)
-
 
         search = request.query_params.get("search", "").strip()
         if search:
@@ -192,7 +183,7 @@ class UserListCreateView(APIView):
             users = users.filter(last_name__icontains=last_name)
 
         if email:
-            users = users.filter(contacts__contact_type=UserContact.ContactType.EMAIL, contacts__email__icontains=email)
+            users = users.filter(contacts__email__icontains=email)
 
         if profile.lower() == "null":
             return Response({"detail": "Invalid URL parameter."},status=status.HTTP_400_BAD_REQUEST)
@@ -200,7 +191,7 @@ class UserListCreateView(APIView):
             users = users.filter(profile__role__iexact=profile)
 
         if phone:
-            users = users.filter(contacts__contact_type=UserContact.ContactType.PHONE, contacts__phone__icontains=phone)
+            users = users.filter(contacts__phone__icontains=phone)
 
         if username:
             users = users.filter(username__icontains=username)
@@ -244,7 +235,11 @@ class UserListCreateView(APIView):
         if role not in ["super admin", "admin"]:
             return Response({"detail": "Only Super Admin and Admin can create users."},status=status.HTTP_403_FORBIDDEN)
 
-        data = request.data.copy()
+        # data = request.data.copy()
+        data = {
+            key: request.data.get(key)
+            for key in request.data
+        }
         for field in ["contacts", "addresses"]:
             value = data.get(field)
 
@@ -321,6 +316,7 @@ class UserDetailView(APIView):
             user.modified_by = request.user
             user.modified_at = timezone.now()
             user.save(update_fields=["status", "modified_by", "modified_at"])
+            # UserContact.objects.filter(user=user).delete()
             return Response({"detail": "User deleted successfully."}, status=status.HTTP_200_OK)
         return self._update(request,id,partial=True)
 
@@ -369,19 +365,17 @@ class UserDetailView(APIView):
             ):
                 return Response({"detail": "you do not have permission to update password."},status=status.HTTP_403_FORBIDDEN)
 
-        data = request.data.copy()
-
+        # data = request.data.copy()
+        data = {
+            key: request.data.get(key)
+            for key in request.data
+        }
         for field in ["contacts", "addresses"]:
             if field in data and isinstance(data[field], str):
                 try:
                     data[field] = json.loads(data[field])
                 except  json.JSONDecodeError:
                     return Response({field: "Enter valid JSON."},status=status.HTTP_400_BAD_REQUEST)
-                
-                    # return Response(
-                    #     {field: f"Invalid JSON at line {exc.lineno}, column {exc.colno}."},
-                    #     status=status.HTTP_400_BAD_REQUEST
-                    # )
         
         serializer= UserUpdateSerializer(user, data=data, partial=partial, context={"request": request})
         serializer.is_valid(raise_exception=True)
@@ -389,7 +383,7 @@ class UserDetailView(APIView):
         if role == "admin":
             selected_profile = serializer.validated_data.get("profile")
 
-            if selected_profile and selected_profile.role.lower() == "super admin":
+            if selected_profile and selected_profile.role.lower() in ["super admin","admin"]:
                 return Response({"profile": "Admin cannot assign the Super Admin role."},status=status.HTTP_403_FORBIDDEN)
         
         password_updated = bool(serializer.validated_data.get("password"))
@@ -398,200 +392,9 @@ class UserDetailView(APIView):
             return Response({"detail": "Password is updated."},status=status.HTTP_200_OK)
         return Response(UserSerializer(user, context={"request":request}).data)
 
-#     def delete(self, request, id):
-#         user = self.get_object(id)
 
-#         if user.status == User.Status.INACTIVE:
-#             return Response({"detail": "User is deleted."},status=status.HTTP_400_BAD_REQUEST)
 
-#         role = get_user_role(request.user)
-#         if role not in ["super admin", "admin"]:
-#             return Response( {"detail": "Only Super Admin and Admin can delete contacts or addresses."},status=status.HTTP_403_FORBIDDEN)
-#         if admin_cannot_access_user(request, user):
-#             return Response({"detail": "Admin cannot delete Super Admin data."},status=status.HTTP_403_FORBIDDEN)
-
-#         # emails = request.data.get("emails", [])
-#         # phones = request.data.get("phones", [])
-#         contact_ids = request.data.get("contact_ids", [])
-#         address_ids = request.data.get("address_ids", [])
-
-#         if not isinstance(contact_ids, list):
-#             raise ValidationError({"contact_ids": "Must be lists."})
-#         if not isinstance(address_ids, list):
-#             raise ValidationError({ "address_ids": "Must be a list."})
-        
-
-#         if not contact_ids and not address_ids:
-#             return Response({"detail": "At least one contact ID or address ID is required."}, status=status.HTTP_400_BAD_REQUEST)
-
-#         for field, ids in [("contact_ids", contact_ids), ("address_ids", address_ids)]:
-
-#             if any(
-#                 isinstance(item, bool) or not isinstance(item, int) or item <= 0
-#                 for item in ids
-#             ):
-#                 return Response({field: "IDs must be positive integers."}, status=status.HTTP_400_BAD_REQUEST)
-
-#             if len(ids) != len(set(ids)):
-#                 return Response( {field: "Duplicate IDs are not allowed."}, status=status.HTTP_400_BAD_REQUEST)
-
-#         with transaction.atomic():
-
-#             contacts = UserContact.objects.filter(user=user)
-
-#             selected_contacts = contacts.filter(id__in=contact_ids)
-
-#             if selected_contacts.count() != len(contact_ids):
-#                 return Response( {"ids": "Invalid contact IDs."}, status=status.HTTP_400_BAD_REQUEST)
-
-#             email_ids = list(selected_contacts.filter(contact_type=UserContact.ContactType.EMAIL).values_list("id", flat=True) )
-#             phone_ids = list(selected_contacts.filter( contact_type=UserContact.ContactType.PHONE).values_list("id", flat=True))
-
-#             remaining_emails = contacts.filter(contact_type=UserContact.ContactType.EMAIL).exclude(id__in=email_ids)
-
-#             if email_ids and not remaining_emails.exists():
-#                 return Response( {"ids": "At least one email must remain for login."}, status=status.HTTP_400_BAD_REQUEST
-# )
-
-#             address_queryset = UserAddress.objects.filter(user=user)
-
-#             selected_addresses = address_queryset.filter(id__in=address_ids)
-
-#             if selected_addresses.count() != len(address_ids):
-#                 return Response({"addresses": "Invalid address IDs."},status=status.HTTP_400_BAD_REQUEST)
-
-#             if contact_ids:
-#                 selected_contacts.delete()
-#             if address_ids:
-#                 selected_addresses.delete()
-
-#             if email_ids:
-#                 remaining_emails = UserContact.objects.filter(user=user,contact_type=UserContact.ContactType.EMAIL)
-#                 if not remaining_emails.filter(is_primary=True).exists():
-#                     primary_email = remaining_emails.order_by("id").first()
-
-#                     if primary_email:
-#                         primary_email.is_primary = True
-#                         primary_email.save(update_fields=["is_primary"])
-            
-#                 primary_email = remaining_emails.filter(is_primary=True).first()
-#                 if primary_email:
-#                     user.email = primary_email.email
-#                     user.save(update_fields=["email"])
-
-#             if phone_ids:
-#                 remaining_phones = UserContact.objects.filter(user=user,contact_type=UserContact.ContactType.PHONE )
-#                 if not remaining_phones.filter(is_primary=True).exists():
-#                     primary_phone = remaining_phones.order_by("id").first()
-
-#                     if primary_phone:
-#                         primary_phone.is_primary = True
-#                         primary_phone.save(update_fields=["is_primary"])
-                        
-#         # if not emails and not phones and not addresses:
-#         #     return Response({"detail": "At least one contact ID is required."},status=status.HTTP_400_BAD_REQUEST)
-
-#         # if not all(isinstance(value, list) for value in [emails, phones, addresses]):
-#         #     return Response({"detail": "Emails, phones and addresses must be lists of IDs."},status=status.HTTP_400_BAD_REQUEST )
-#         # for field, ids in [
-#         #     ("emails", emails),
-#         #     ("phones", phones),
-#         #     ("addresses", addresses)
-#         # ]:
-#         #     if any(
-#         #         isinstance(item, bool) or not isinstance(item, int) or item <= 0
-#         #         for item in ids
-#         #     ):
-#         #         return Response({field: "IDs must be positive integers."},status=status.HTTP_400_BAD_REQUEST)
-
-#         #     if len(ids) != len(set(ids)):
-#         #         return Response({field: "Duplicate IDs are not allowed."},status=status.HTTP_400_BAD_REQUEST)
-        
-#         # try:
-#         #     with transaction.atomic():
-
-#         #         # Validate email IDs
-#         #         email_queryset = UserContact.objects.filter(user=user,contact_type=UserContact.ContactType.EMAIL)
-
-#         #         selected_emails = email_queryset.filter(id__in=emails)
-
-#         #         if selected_emails.count() != len(set(emails)):
-#         #             return Response({"emails": "Invalid email IDs."},status=status.HTTP_400_BAD_REQUEST)
-
-#         #         remaining_emails = email_queryset.exclude(id__in=emails)
-
-#         #         if emails and not remaining_emails.exists():
-#         #             return Response({"emails": "At least one email must remain for login."},status=status.HTTP_400_BAD_REQUEST)
-
-#         #         # Validate phone IDs
-#         #         phone_queryset = UserContact.objects.filter(user=user,contact_type=UserContact.ContactType.PHONE)
-
-#         #         selected_phones = phone_queryset.filter(id__in=phones)
-
-#         #         if selected_phones.count() != len(set(phones)):
-#         #             return Response({"phones": "Invalid phone IDs."},status=status.HTTP_400_BAD_REQUEST)
-
-#         #         # Validate address IDs
-#         #         address_queryset = UserAddress.objects.filter(user=user)
-#         #         selected_addresses = address_queryset.filter(id__in=addresses)
-#         #         if selected_addresses.count() != len(set(addresses)):
-#         #             return Response({"addresses": "Invalid address IDs."},status=status.HTTP_400_BAD_REQUEST)
-
-#         #         # Delete emails
-#         #         if emails:
-#         #             selected_emails.delete()
-
-#         #             primary_email = remaining_emails.filter(is_primary=True).first()
-
-#         #             if not primary_email:
-#         #                 primary_email = remaining_emails.first()
-#         #                 primary_email.is_primary = True
-#         #                 primary_email.save(update_fields=["is_primary"])
-
-#         #             user.email = primary_email.email
-#         #             user.save(update_fields=["email"])
-
-#         #         # Delete phones
-#         #         if phones:
-#         #             selected_phones.delete()
-
-#         #             remaining_phones = phone_queryset.exclude(id__in=phones)
-
-#         #             primary_phone = remaining_phones.filter(is_primary=True).first()
-
-#         #             if not primary_phone:
-#         #                 primary_phone = remaining_phones.first()
-
-#         #                 if primary_phone:
-#         #                     primary_phone.is_primary = True
-#         #                     primary_phone.save(update_fields=["is_primary"])
-
-#         #             user.phone = primary_phone.phone if primary_phone else None
-#         #             user.save(update_fields=["phone"])
-
-#             if address_ids:
-#                 remaining_addresses = UserAddress.objects.filter(user=user)
-#                 if not remaining_addresses.filter(is_primary=True).exists():
-#                     primary_address = remaining_addresses.order_by("id").first()
-                
-#                 if primary_address:
-#                     primary_address.is_primary = True
-#                     primary_address.save(update_fields=["is_primary"])
-
-#             if contact_ids and address_ids:
-#                 message = "Contacts and addresses deleted successfully."
-#             elif email_ids and phone_ids:
-#                 message = "Emails and phones are deleted successfully."
-#             elif email_ids:
-#                 message = "Emails  deleted successfully."
-#             elif phone_ids:
-#                 message = "Phones deleted successfully."
-                    
-#             else:
-#                 message = "Addresses are deleted successfully."
-
-#             return Response({"detail": message},status=status.HTTP_200_OK)
-
+    
 #profile
 DEFAULT_PROFILES=[
     "Super Admin",
@@ -650,9 +453,11 @@ class ProfileListCreateView(APIView):
 
             for user in users:
                 primary_email = user.contacts.filter(
-                    contact_type=UserContact.ContactType.EMAIL,
                     is_primary=True
-                ).first()
+                ).exclude(
+                    email__isnull=True
+                ).exclude(
+                    email="").first()
 
                 result.append({
                     "id": user.id,
@@ -766,7 +571,7 @@ class SendOTPView(APIView):
 
         # user = User.objects.filter(email__iexact=serializer.validated_data["email"]).first()
         email = serializer.validated_data["email"]
-        contact= UserContact.objects.filter(contact_type=UserContact.ContactType.EMAIL,email__iexact=email).select_related("user").first()
+        contact= UserContact.objects.filter(email__iexact=email).select_related("user").first()
         if contact is None or contact.user is None:
             return Response({"detail": "No such user exists."},status=status.HTTP_404_NOT_FOUND,)
         if not contact.is_primary:
@@ -797,16 +602,10 @@ class VerifyOTPView(APIView):
         # # user = User.objects.filter(email__iexact=serializer.validated_data["email"]).first()
         # if user is None:
         #     return Response({"detail": "No such user exists."},status=status.HTTP_404_NOT_FOUND,)
-        contact = UserContact.objects.filter(
-            contact_type=UserContact.ContactType.EMAIL,
-            email__iexact=email
-        ).select_related("user").first()
+        contact = UserContact.objects.filter( email__iexact=email,is_primary=True).select_related("user").first()
 
         if contact is None or contact.user is None:
-            return Response(
-                {"detail": "No such user exists."},
-                status=status.HTTP_404_NOT_FOUND
-            )
+            return Response( {"detail": "No such user exists."}, status=status.HTTP_404_NOT_FOUND)
 
         if not contact.is_primary:
             return Response(
@@ -829,8 +628,7 @@ class ForgotPasswordView(APIView):
         # user = User.objects.filter(email__iexact=serializer.validated_data["email"]).first()
         email = serializer.validated_data["email"]
         contact = UserContact.objects.filter(
-            contact_type=UserContact.ContactType.EMAIL,
-            email__iexact=email
+            email__iexact=email,is_primary=True
         ).select_related("user").first()
 
         if contact is None or contact.user is None:
@@ -879,8 +677,7 @@ class ResetPasswordView(APIView):
         #     return Response({"detail": "No such user exists."},status=status.HTTP_404_NOT_FOUND,)
 
         contact = UserContact.objects.filter(
-            contact_type=UserContact.ContactType.EMAIL,
-            email__iexact=data["email"]
+            email__iexact=data["email"],is_primary=True
         ).select_related("user").first()
 
         if contact is None or contact.user is None:
@@ -919,7 +716,7 @@ class LoginView(APIView):
         # user = User.objects.filter(contacts__contact_type=UserContact.ContactType.EMAIL, contacts__email__iexact=data["email"]).distinct().first()
         # if user is None:
         #     return Response({"detail": "Email is invalid."},status=status.HTTP_401_UNAUTHORIZED)
-        contact = UserContact.objects.filter(contact_type=UserContact.ContactType.EMAIL, email__iexact=data["email"], is_primary=True).select_related("user").first()
+        contact = UserContact.objects.filter(email__iexact=data["email"], is_primary=True).select_related("user").first()
         if contact is None or contact.user is None:
             return Response({"detail": "Email is invalid."},status=status.HTTP_401_UNAUTHORIZED)
 
@@ -2942,148 +2739,10 @@ class CommentDetailView(APIView):
         comment.delete()
         return Response({"detail": "Comment deleted successfully."},status=status.HTTP_200_OK)
 
-
-
-
-
-# class CommentView(APIView):
-#     permission_classes = [IsAuthenticated]
-
-#     def get(self, request, comment_id=None):
-#         role= get_user_role(request.user)
-
-#         if comment_id is not None:
-#             comment = get_object_or_404(
-#                 Comment.objects.select_related(
-#                     'task',
-#                     'task__project',
-#                     'sub_task',
-#                     'created_by',
-#                     'modified_by',
-#                 ),pk=comment_id)
-
-#             task= comment.task
-#             subtask= comment.subtask
-#             serializer = CommentSerializer(comment,context={"request": request})
-#             return Response(serializer.data, status=status.HTTP_200_OK)
-                
-#         project_task_id = request.query_params.get("project_task")
-#         sub_task_id = request.query_params.get("sub_task")
-
-    #     if bool(project_task_id) == bool(sub_task_id):
-    #         return Response({"detail": "Provide either project_task or sub_task ID."},status=status.HTTP_400_BAD_REQUEST)
-        
-    #     if project_task_id:
-    #         if not project_task_id.isdigit():
-    #             return Response({"project_task": "Enter a valid project task ID."},status=status.HTTP_400_BAD_REQUEST)
-
-    #         task = get_object_or_404(ProjectTask,pk=project_task_id)
-    #         if task.is_deleted:
-    #             return Response({"detail": "Cannot access comments of a deleted task."},status=status.HTTP_400_BAD_REQUEST)
-    #         comments = task.comments.select_related(
-    #                 'task',
-    #                 'task__project',
-    #                 'sub_task',
-    #                 'user'
-    #             ).order_by('-id')
-
-    #     else:
-    #         if not sub_task_id.isdigit():
-    #             return Response({"sub_task": "Enter a valid SubTask ID."},status=status.HTTP_400_BAD_REQUEST)
-
-    #         subtask = get_object_or_404(SubTask, pk=sub_task_id)
-    #         if subtask.is_deleted:
-    #             return Response({"detail": "Cannot access comments of a deleted SubTask."},status=status.HTTP_400_BAD_REQUEST)
-    #         if subtask.task and subtask.task.is_deleted:
-    #             return Response({"detail": "Cannot access comments of a deleted task."},status=status.HTTP_400_BAD_REQUEST)
-
-    #         comments = subtask.comments.select_related(
-    #             'task',
-    #             'task__project',
-    #             'sub_task',
-    #             'user'
-    #         ).order_by('-id')
-
-    #     serializer = TaskCommentSerializer(comments,many=True, context={"request": request})
-    #     return Response(serializer.data, status=status.HTTP_200_OK)
-
-    # def post(self, request, comment_id=None):
-    #     project_task_id = request.data.get("project_task")
-    #     sub_task_id = request.data.get("sub_task")
-
-    #     if bool(project_task_id) == bool(sub_task_id):
-    #         return Response({"detail": "Provide either project_task or sub_task ID."},status=status.HTTP_400_BAD_REQUEST)
-    #     role = request.user.profile.role.lower() if request.user.profile else ""
-
-    #     if  project_task_id:
-    #         if not str(project_task_id).isdigit():
-    #             return Response({"project_task": "Enter a valid project task ID."},status=status.HTTP_400_BAD_REQUEST)
-        
-    #         task = get_object_or_404( ProjectTask,pk=project_task_id)
-    #         if task.is_deleted:
-    #             return Response({"detail": "Cannot comment on a deleted task."},status=status.HTTP_400_BAD_REQUEST)
-    #         if task.project and task.project.is_deleted:
-    #             return Response({"detail": "Cannot comment on a deleted project."},status=status.HTTP_400_BAD_REQUEST)
-    #     else:
-    #         if not str(sub_task_id).isdigit():
-    #             return Response({"sub_task": "Enter a valid SubTask ID."},status=status.HTTP_400_BAD_REQUEST)
-
-    #         subtask = get_object_or_404(SubTask, pk=sub_task_id)
-    #         if subtask.is_deleted:
-    #             return Response({"detail": "Cannot comment on a deleted SubTask."},status=status.HTTP_400_BAD_REQUEST)
-    #         if subtask.task and subtask.task.is_deleted:
-    #             return Response({"detail": "Cannot comment on a deleted task."},status=status.HTTP_400_BAD_REQUEST)
-    #         if subtask.task and subtask.task.project and subtask.task.project.is_deleted:
-    #             return Response({"detail": "Cannot comment on a deleted project."},status=status.HTTP_400_BAD_REQUEST)
-
-    #     serializer = TaskCommentSerializer(data=request.data,context={"request": request})
-    #     serializer.is_valid(raise_exception=True)
-    #     comment = serializer.save(user=request.user)
-    #     return Response(TaskCommentSerializer(comment,context={"request": request}).data, status=status.HTTP_201_CREATED)
-    
-    # def patch(self, request, comment_id=None):
-    #     # role = request.user.profile.role.lower() if request.user.profile else ""
-
-    #     if comment_id is None:
-    #         return Response({"comment_id": "Comment ID is required in URL."},status=status.HTTP_400_BAD_REQUEST)
-    #     comment = get_object_or_404(
-    #         TaskComment.objects.select_related(
-    #             'task',
-    #             'sub_task',
-    #             'user'),
-    #             pk=comment_id)
-
-    #     if comment.user_id != request.user.id:
-    #         return Response({"detail": "You can only update your own comments."},status=status.HTTP_403_FORBIDDEN)
-
-    #     if comment.task and comment.task.is_deleted:
-    #         return Response({"detail": "Cannot update comments of a deleted task."},status=status.HTTP_400_BAD_REQUEST)
-
-    #     if comment.sub_task and comment.sub_task.is_deleted:
-    #         return Response({"detail": "Cannot update comments of a deleted SubTask."},status=status.HTTP_400_BAD_REQUEST)
-
-    #     serializer = TaskCommentSerializer(comment,data=request.data,partial=True,context={"request": request})
-
-    #     serializer.is_valid(raise_exception=True)
-    #     comment = serializer.save()
-    #     return Response(TaskCommentSerializer(comment,context={"request": request}).data, status=status.HTTP_200_OK)
-
-
-    # def delete(self, request, comment_id=None):
-
-    #     if comment_id is None:
-    #         return Response({"comment_id": "Comment ID is required in URL."},status=status.HTTP_400_BAD_REQUEST)
-    #     comment = get_object_or_404(TaskComment, pk=comment_id)
-
-    #     if comment.user_id != request.user.id:
-    #         return Response({"detail": "You can only delete your own comments."}, status=status.HTTP_403_FORBIDDEN)
-    #     comment.delete()
-    #     return Response({"detail": "Comment deleted successfully."}, status=status.HTTP_200_OK)
-
-
-
 class MassUpdateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model = "user"
+    permission_action = "mass_update"
 
     def post(self, request):
         model_name = request.data.get("model", "")
@@ -3336,8 +2995,10 @@ class MassUpdateView(APIView):
 
 
 class MassDeleteView(APIView):
-    permission_classes = [IsAuthenticated]
-
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model = "user"
+    permission_action = "mass_delete"
+    
     def post(self, request):
 
         model_name = request.data.get("model")
@@ -3615,6 +3276,118 @@ class MassDeleteView(APIView):
 
         return Response({"detail": f"{len(objects)} {model_name} records deleted successfully.","deleted_ids": ids },status=status.HTTP_200_OK)
 
+
+class MetaDataView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    # SECTIONS = {
+    #     "user": ("Profile", Profile, "role"),
+    #     "project": {("Project Type", Project_Type, "project_type"), ("Project Status", Status, "status")},
+    #     "task": ("Task Status", Status, "status"),
+    #     "subtask": ("SubTask Status", Status, "status"),
+    # }
+    SECTIONS = {
+        "user": {
+            "name": "User",
+            "models": {
+                "profile": (Profile, "role")
+            }},
+        "project": {
+            "name": "Project",
+            "models": {
+                "project_type": (Project_Type, "project_type"),
+                "project_status": (Status, "status")
+            }},
+
+        "task": {
+            "name": "Task",
+            "models": {
+                "task_status": (Status, "status")
+            }},
+
+        "subtask": {
+            "name": "SubTask",
+            "models": {
+                "subtask_status": (Status, "status")
+            }}}
+
+    def get(self, request):
+
+        role = get_user_role(request.user)
+
+        if role not in ["admin", "super admin"]:
+            return Response({"message": "You do not have permission for this."},status=status.HTTP_403_FORBIDDEN)
+ 
+        name_param = request.query_params.get("name", "").strip().lower()
+
+        if name_param:
+            requested = [
+                name.strip()
+                for name in name_param.split(",")
+                if name.strip()
+            ]
+
+            invalid = []
+            for name in requested:
+                if "." in name:
+                    parent, child = name.split(".", 1)
+
+                    if (
+                        parent not in self.SECTIONS
+                        or child not in self.SECTIONS[parent]["models"]
+                    ):
+                        invalid.append(name)
+
+                elif name not in self.SECTIONS:
+                    invalid.append(name)
+
+            if invalid:
+                return Response(
+                    {
+                        "error": f"Invalid name: {', '.join(invalid)}."
+                        # "allowed_names": {
+                        #     key: list(value["models"].keys())
+                        #     for key, value in self.SECTIONS.items()
+                        # }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+        else:
+            requested = list(self.SECTIONS.keys())
+
+        response_data = {}
+
+        for key in requested:
+            if "." in key:
+                parent, child = key.split(".", 1)
+                selected_models = {
+                    child: self.SECTIONS[parent]["models"][child]
+                }
+                section_key = parent
+            else:
+                section_key = key
+                selected_models = self.SECTIONS[key]["models"]
+            section = self.SECTIONS[section_key]
+            section_data = {}
+
+            for model_key, (model, field_name) in selected_models.items():
+                queryset = model.objects.all().order_by("-id").annotate(
+                    name=F(field_name)
+                ).values("id", "name", "is_default")
+
+                items = [
+                    {
+                        "sr_no": index,
+                        **item
+                    }
+                    for index, item in enumerate(queryset, start=1)
+                ]
+                section_data[model_key] = {"total_count": len(items), "items": items}
+            response_data[section_key] = {
+                "name": section["name"],
+                **section_data
+            }
+        return Response(response_data)
 
 # USER RESTORE
 class UserRestoreView(APIView):

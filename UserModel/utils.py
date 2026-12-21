@@ -24,10 +24,7 @@ OTP_LIMIT_MESSAGE= (
 
 
 def _mail(user, subject,body):
-    primary_email = user.contacts.filter(
-        contact_type=UserContact.ContactType.EMAIL,
-        is_primary=True
-    ).values_list("email", flat=True).first()
+    primary_email = user.contacts.filter(is_primary=True).exclude( email__isnull=True).exclude(email="").values_list("email", flat=True).first()
 
     if not primary_email:
         raise ValidationError({
@@ -310,6 +307,9 @@ def get_primary_email(user):
 
     return UserContact.objects.filter(
         user=user,
-        contact_type=UserContact.ContactType.EMAIL,
         is_primary=True
+    ).exclude(
+        email__isnull=True
+    ).exclude(
+        email=""
     ).values_list("email", flat=True).first()
