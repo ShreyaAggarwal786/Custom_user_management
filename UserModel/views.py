@@ -45,7 +45,8 @@ DEFAULT_STATUSES = [
     "Cancelled"
 ]
 class StatusListCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="status"
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -90,7 +91,8 @@ class StatusListCreateView(APIView):
         return Response(serializer.data,status=status.HTTP_201_CREATED)
     
 class StatusDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="status"
 
     def get_object(self, id):
         return get_object_or_404(Status, pk=id)
@@ -268,9 +270,18 @@ class UserListCreateView(APIView):
     
     
 class UserDetailView(APIView):
-    permission_classes=[IsAuthenticated]
+    permission_classes=[IsAuthenticated, DynamicPermission]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+    permission_model = "user"
+    def get_permission_action(self, request):
+        if (
+            request.method == "PATCH"
+            and request.data.get("action", "").lower() == "delete"
+        ):
+            return "delete"
 
+        return None
+    
     def get_object(self,id):
         return get_object_or_404(User, pk=id)
 
@@ -392,8 +403,6 @@ class UserDetailView(APIView):
             return Response({"detail": "Password is updated."},status=status.HTTP_200_OK)
         return Response(UserSerializer(user, context={"request":request}).data)
 
-
-
     
 #profile
 DEFAULT_PROFILES=[
@@ -407,7 +416,8 @@ DEFAULT_PROFILES=[
 ]
 
 class ProfileListCreateView(APIView):
-    permission_classes=[IsAuthenticated]
+    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_model="profile"
 
     def initial(self,request,*args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -500,7 +510,8 @@ class ProfileListCreateView(APIView):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 class ProfileDetailView(APIView):
-    permission_classes=[IsAuthenticated]
+    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_model= "profile"
 
     def get_object(self, id):
         return get_object_or_404(Profile, pk=id)
@@ -742,7 +753,8 @@ class LoginView(APIView):
 #CLIENTS
 
 class ClientListCreateView(APIView):
-    permission_classes=[IsAuthenticated]
+    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_model= "client"
 
     def get(self,request):
         clients= Client.objects.select_related("created_by","modified_by")
@@ -804,7 +816,8 @@ class ClientListCreateView(APIView):
 
 
 class ClientDetailView(APIView):
-    permission_classes=[IsAuthenticated]
+    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_model="client"
 
     def get_object(self,id):
         return get_object_or_404(Client,pk=id)
@@ -854,7 +867,8 @@ DEFAULT_PROJECT_TYPES = [
     "Digital Marketing",
 ]
 class ProjectTypeListCreateView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="project_type"
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -905,7 +919,8 @@ class ProjectTypeListCreateView(APIView):
 
 
 class ProjectTypeDetailView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="project_type"
 
     def get_object(self, id):
         return get_object_or_404(Project_Type, pk=id)
@@ -1039,9 +1054,9 @@ def send_manager_notification(project):
         print("Manager email failed")
 
 class ProjectListCreateView(APIView):
-    permission_classes=[IsAuthenticated]
+    permission_classes=[IsAuthenticated, DynamicPermission]
     parser_classes= [MultiPartParser, FormParser, JSONParser]
-
+    permission_model="[roject]"
     def get(self, request):
         projects= Project.objects.select_related('client','user_client','manager','created_by','modified_by','project_type','status').order_by("-id")
 
@@ -1260,9 +1275,10 @@ class ProjectListCreateView(APIView):
 
 class ProjectDetailView(APIView):
 
-    permission_classes=[IsAuthenticated]
+    permission_classes=[IsAuthenticated, DynamicPermission]
     parser_classes=[MultiPartParser, FormParser, JSONParser]
-
+    pemission_model="project"
+    
     def get_object(self,id):
         return get_object_or_404(Project, pk=id)
 
@@ -1527,7 +1543,8 @@ class ProjectDetailView(APIView):
         return Response({"detail": f" Attachement(s) has been  deleted."},status=status.HTTP_200_OK,) 
 
 class ProjectMappingListCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="project_mapping"
 
     def get(self, request):
         role=get_user_role(request.user)
@@ -1598,7 +1615,8 @@ class ProjectMappingListCreateView(APIView):
 
 
 class ProjectMappingDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="project_mapping"
 
     def get_object(self, mapping_id):
         return get_object_or_404(ProjectMapping, id=mapping_id)
@@ -1870,8 +1888,8 @@ class ProjectPercentageView(APIView):
 
 # PROJECT TASK
 class ProjectTaskListCreateView(APIView):
-    permission_classes = [IsAuthenticated]
-
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="project_task"
     def get(self, request):
         
         tasks = ProjectTask.objects.select_related(
@@ -2028,7 +2046,8 @@ class ProjectTaskListCreateView(APIView):
     
 
 class ProjectTaskDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="project_task"
 
     def get_object(self, id):    
         return get_object_or_404(ProjectTask, pk=id, is_deleted=False)
@@ -2160,7 +2179,8 @@ class ProjectTaskDetailView(APIView):
 # SUBTASK
 
 class SubTaskListCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="subtask"
 
     def get(self, request):
         role = get_user_role(request.user)
@@ -2220,7 +2240,8 @@ class SubTaskListCreateView(APIView):
 
 
 class SubTaskDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="subtask"
 
     def get_object(self, id):
         return get_object_or_404(SubTask, pk=id)
@@ -2384,7 +2405,8 @@ class SubTaskDetailView(APIView):
 
 # TASK COMMENT
 class CommentCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated,DynamicPermission]
+    permission_model="comment"
 
     def get(self, request):
 
@@ -2554,7 +2576,8 @@ class CommentCreateView(APIView):
 
 
 class CommentDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, DynamicPermission]
+    permission_model="comment"
 
     def get(self, request, comment_id):
 
@@ -2998,7 +3021,7 @@ class MassDeleteView(APIView):
     permission_classes = [IsAuthenticated, DynamicPermission]
     permission_model = "user"
     permission_action = "mass_delete"
-    
+
     def post(self, request):
 
         model_name = request.data.get("model")
