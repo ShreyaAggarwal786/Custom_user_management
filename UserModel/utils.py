@@ -3,7 +3,9 @@ import hmac
 import secrets
 from datetime import datetime, timedelta
 
-
+from django.contrib.auth.models import  Permission
+from django.contrib.contenttypes.models import ContentType
+from rest_framework.permissions import BasePermission
 from django.conf import settings
 from django.core.cache import cache
 from django.core.mail import send_mail
@@ -194,10 +196,17 @@ def verify_otp(user, code, purpose):
 
 
 
+# def get_user_role(user):
+#     if user is None:
+#         return None
+#     if user.profile and user.profile.role:
+#         return user.profile.role.lower()
+#     return None
+
 def get_user_role(user):
-    if user is None:
+    if not user or not user.is_authenticated:
         return None
-    if user.profile:
+    if user.profile and user.profile.role:
         return user.profile.role.lower()
     return None
 
@@ -313,3 +322,5 @@ def get_primary_email(user):
     ).exclude(
         email=""
     ).values_list("email", flat=True).first()
+
+

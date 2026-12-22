@@ -6,6 +6,7 @@ from django.utils import timezone
 from django.db import transaction
 from django.db.models import Q
 from django.db.models.functions import Lower
+from django.contrib.auth.models import Permission
 
 
 class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
@@ -411,80 +412,6 @@ class UserContactSerializer(serializers.ModelSerializer):
         return contacts
 
 
-    # @transaction.atomic
-    # def create(self, validated_data):
-
-    #     user = self.context.get("user")
-
-    #     if user is None:
-    #         raise serializers.ValidationError("User is required.")
-
-    #     is_primary = validated_data.get("is_primary", False)
-
-    #     if is_primary:
-    #         UserContact.objects.filter( user=user, is_primary=True).update(is_primary=False)
-
-    #     elif validated_data.get("email"):
-    #         existing_primary = UserContact.objects.filter(  user=user,  is_primary=True, email__isnull=False ).exists()
-
-    #         if not existing_primary:
-    #             is_primary = True
-
-    #     validated_data.pop("is_primary", None)
-
-    #     return UserContact.objects.create(user=user, is_primary=is_primary, **validated_data)
-
-    # @transaction.atomic
-    # def update(self, instance, validated_data):
-
-    #     request = self.context.get("request")
-    #     current_user = request.user if request else None
-
-    #     is_primary_provided = "is_primary" in validated_data
-    #     requested_primary = validated_data.get( "is_primary", instance.is_primary )
-
-    #     if (
-    #         is_primary_provided
-    #         and instance.is_primary
-    #         and requested_primary is True
-    #     ):
-    #         raise serializers.ValidationError({"is_primary": "This contact is already primary." })
-
-    #     if requested_primary and not validated_data.get("email", instance.email ):
-    #         raise serializers.ValidationError({"is_primary": "A phone-only contact cannot be primary." })
-
-    #     if requested_primary:
-    #         UserContact.objects.filter( user=instance.user, is_primary=True  ).exclude( id=instance.id ).update(
-    #             is_primary=False,
-    #             modified_by=current_user
-    #         )
-
-    #     for field, value in validated_data.items():
-    #         setattr(instance, field, value)
-
-    #     instance.is_primary = requested_primary
-    #     instance.modified_by = current_user
-    #     instance.save()
-
-    #     if (
-    #         is_primary_provided
-    #         and requested_primary is False
-    #         and not UserContact.objects.filter(user=instance.user, is_primary=True, email__isnull=False).exists()
-    #     ):
-    #         next_contact = UserContact.objects.filter(
-    #             user=instance.user,
-    #             email__isnull=False
-    #         ).exclude( id=instance.id ).order_by("id").first()
-
-    #         if next_contact is None:
-    #             raise serializers.ValidationError({"is_primary": "At least one primary email must remain."})
-
-    #         next_contact.is_primary = True
-    #         next_contact.save(update_fields=["is_primary"])
-
-    #     return instance
-
-
 class UserAddressSerializer(serializers.Serializer):
     id = StrictContactIDField(required=False)
     address = serializers.CharField(required=False)
@@ -512,106 +439,25 @@ class UserCreateSerializer(serializers.ModelSerializer):
     addresses = UserAddressSerializer(many=True, required=False)
     password= serializers.CharField(write_only=True, required= False,allow_blank=False)
     profile= serializers.CharField(required=True)
+    profile_permissions = serializers.ListField(child=serializers.IntegerField(min_value=1),required=False, write_only=True)
 
     class Meta:
         model= User
         fields= [
             'id', 'username', 'first_name', 'last_name','contacts','addresses',
-            'profile', 'date_of_birth', 'gender', 'nationality',
+            'profile','profile_permissions', 'date_of_birth', 'gender', 'nationality',
             'image', 'blood_group', 'emergency_contact_name',
             'emergency_contact_number', 'emergency_contact_relationship',
             'password',  'status', 'created_by', 'created_at','modified_by', 'modified_at'
         ]
         read_only_fields= ['id','status','created_by','modified_by','created_at','modified_at']
         
-    
-    # def to_internal_value(self, data):
-    #     contacts = data.get("contacts", [])
-    #     if isinstance(contacts, list):
-    #         for contact in contacts:
-    #             if isinstance(contact, dict) and "phone" in contact:
-    #                 phone = contact["phone"]
-    #                 if isinstance(phone, bool) or not isinstance(phone, int):
-    #                     raise serializers.ValidationError({ "contacts": { "phone": "Phone number must be an integer."}})
-    #     return super().to_internal_value(data)
 
     def validate_username(self, value):
         if value and User.objects.filter(username__iexact=value).exists():
             raise serializers.ValidationError("A user with this username already exists.")
         return value
     
-    
-    # def validate_contacts(self, value):
-    #     if not value:
-    #         raise serializers.ValidationError("At least one contact is required.")
-       
-    #     emails = []
-    #     phones=[]
-    #     primary_contacts = []
-        
-    #     for item in value:
-    #         if item.get("id"):
-    #             raise serializers.ValidationError("Contact ID is not allowed during user creation.")
-    #             # errors.append("Contact ID is not allowed during user creation.")
-    #             # continue
-
-    #         email = item.get("email")
-    #         phone = item.get("phone")
-
-    #         if not email and not phone:
-    #             raise serializers.ValidationError("Email or phone is required for each contact." )
-    #         if email:
-    #             # has_email = True
-    #             normalized_email = email.strip().lower()
-
-    #             if normalized_email in emails:
-    #                 # errors.append("Email is duplicated in contacts.")
-    #                 raise serializers.ValidationError("Duplicate email in contacts.")
-                
-    #             emails.append(normalized_email)
-
-    #             if UserContact.objects.filter(email__iexact=email).exists():
-    #                 # errors.append("Email already exists.")
-    #                 raise serializers.ValidationError("This Email already exists.")
-
-    #         if phone:
-    #             # normalized_phone = phone.strip()
-    #             # has_phone = True
-    #             if phone in phones:
-    #                 # errors.append("Phone number is duplicated in contacts.")
-    #                 raise serializers.ValidationError("Duplicate phone number in contacts.")
-                
-    #             phones.append(phone)
-    #             if item.get("is_primary") is True:
-    #                 if not email:
-    #                     raise serializers.ValidationError( "A phone-only contact cannot be primary.")
-    #             primary_contacts.append(item)
-
-    #             if UserContact.objects.filter( phone=phone).exists():
-    #                 # errors.append(f"Phone number already exists.")
-    #                 raise serializers.ValidationError("This phone number already exists.")
-
-    #     if not emails:
-    #         # errors.append("At least one email is required.")
-    #         raise serializers.ValidationError("At least one email is required.")
-
-    #     if len(primary_contacts) > 1:
-    #         raise serializers.ValidationError("Only one primary email contact is allowed." )
-
-    #     if not primary_contacts:
-    #         primary_contact = next( item for item in value if item.get("email"))
-    #         primary_contact["is_primary"] = True
-
-    #     for email in emails:
-    #         if UserContact.objects.filter(email__iexact=email).exists():
-    #             raise serializers.ValidationError(f"The email '{email}' is already registered." )
-
-    #     for phone in phones:
-    #         if UserContact.objects.filter(phone=phone).exists():
-    #             raise serializers.ValidationError( f"The phone number '{phone}' is already registered.")
-
-    #     return value
-
 
     def validate_addresses(self, value):
         
@@ -620,12 +466,6 @@ class UserCreateSerializer(serializers.ModelSerializer):
         ids = [item["id"] for item in value if item.get("id")]
         if len(ids) != len(set(ids)):
             raise serializers.ValidationError("Duplicate address IDs are not allowed.")
-        
-        # primary_count = sum(1 for item in value if item.get('is_primary') is True)
-        # if primary_count == 0:
-        #     raise serializers.ValidationError("One primary address is required.")
-        # elif primary_count > 1:
-        #     raise serializers.ValidationError( "Only one address can be primary.")
 
         required_fields = ["address", "city", "state", "country", "zipcode"]
 
@@ -655,17 +495,6 @@ class UserCreateSerializer(serializers.ModelSerializer):
 
             raise serializers.ValidationError(errors)
 
-        
-        # required_fields= ['email','profile']
-        # errors={}
-
-        # for field in required_fields:
-        #     value= attrs.get(field)
-        #     if value is None or not str(value).strip():
-        #         errors[field]= f"{field} is requird."
-        # if errors:
-        #     raise serializers.ValidationError(errors)
-        
         profile_value = self.initial_data.get('profile')
         if isinstance(profile_value, bool):
             raise serializers.ValidationError({"profile": "Profile must be an integer ID or a valid role."})
@@ -685,7 +514,34 @@ class UserCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({ "profile": "Profile must be an integer ID or a valid role." })
         if profile is None:
             raise serializers.ValidationError({ 'profile': 'Profile does not exist.'})
-        attrs['profile'] = profile     
+        attrs['profile'] = profile 
+
+        profile_permissions = attrs.get("profile_permissions")
+        request = self.context.get("request")
+        actor_role = get_user_role(request.user) if request else None
+
+        if not profile.permissions_configured:
+
+            if profile_permissions is None:
+                raise serializers.ValidationError({ "profile_permissions": "Permissions are required for the first user of this profile."})
+
+            if actor_role != "super admin":
+                raise serializers.ValidationError({ "profile_permissions": "Only Super Admin can configure profile permissions."})
+
+            if len(profile_permissions) != len(set(profile_permissions)):
+                raise serializers.ValidationError({ "profile_permissions": "Duplicate permission IDs are not allowed."})
+
+            permissions = Permission.objects.filter( id__in=profile_permissions )
+
+            if permissions.count() != len(profile_permissions):
+                raise serializers.ValidationError({ "profile_permissions": "One or more permission IDs are invalid."})
+
+            attrs["validated_profile_permissions"] = list(permissions)
+
+        elif profile_permissions is not None:
+            raise serializers.ValidationError({
+                "profile_permissions": "This profile's permissions are already configured."
+            })    
         if "contacts" in attrs:
             attrs["contacts"] = UserContactSerializer.validate_contact_list(attrs["contacts"])
         return attrs
@@ -694,6 +550,8 @@ class UserCreateSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         contacts = validated_data.pop("contacts")
         addresses = validated_data.pop("addresses", [])
+        profile_permissions = validated_data.pop( "validated_profile_permissions", None)
+        # validated_data.pop("profile_permissions", None)
         password = validated_data.pop("password", None)
         # primary_contact = next( item for item in contacts if item.get("is_primary") and item.get("email"))
         primary_contact = next(item for item in contacts if item.get("is_primary") and item.get("email"))
@@ -705,6 +563,11 @@ class UserCreateSerializer(serializers.ModelSerializer):
 
         user = User(**validated_data)
         user.set_password(password)
+        if profile_permissions is not None:
+            profile = validated_data["profile"]
+            profile.permissions.set(profile_permissions)
+            profile.permissions_configured = True
+            profile.save(update_fields=["permissions_configured"])
         user.save()
 
         # primary_phone_item = next(
@@ -1376,11 +1239,13 @@ class UserUpdateSerializer(serializers.ModelSerializer):
 
 #profile
 class ProfileSerializer(serializers.ModelSerializer):
-
+    permissions = serializers.PrimaryKeyRelatedField(many=True,queryset=Permission.objects.all(),required=False)
+    permissions = serializers.JSONField(required=False)
+    permissions_configured = serializers.BooleanField(read_only=True)
     class Meta:
         model= Profile
-        fields=['id','role','is_default']
-        read_only_fields=['id','is_default']
+        fields=['id','role','is_default','permissions','permissions_configured']
+        read_only_fields=['id','is_default','permissions_configured']
 
     def validate_role(self,value):
         if value is None or not value.strip():
@@ -1400,6 +1265,18 @@ class ProfileSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("A profile with this role already exist.")
         return value
 
+    def validate_permissions(self, value):
+        permission_ids = [permission.id for permission in value]
+        if len(permission_ids) != len(set(permission_ids)):
+            raise serializers.ValidationError(  "Duplicate permission IDs are not allowed.")
+        return value
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+
+        if instance.role and instance.role.lower() == "super admin":
+            data["permissions"] = list(Permission.objects.filter(content_type__app_label="UserModel").values_list("id", flat=True))
+
+        return data 
     def validate(self,attrs):
         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
         if unknown_fields:
@@ -1408,7 +1285,22 @@ class ProfileSerializer(serializers.ModelSerializer):
         if not self.partial and "role" not in attrs:
             raise serializers.ValidationError({"role":"role is required."})
         return attrs
-    
+    @transaction.atomic
+    def create(self, validated_data):
+        return Profile.objects.create(**validated_data)
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        permissions = validated_data.pop("permissions", None)
+
+        instance = super().update(instance, validated_data)
+
+        if permissions is not None:
+            instance.permissions.set(permissions)
+            instance.permissions_configured = True
+            instance.save(update_fields=["permissions_configured"])
+
+        return instance
     
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField(

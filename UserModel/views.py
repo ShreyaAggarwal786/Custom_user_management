@@ -14,10 +14,14 @@ from datetime import datetime, timezone
 from .utils import has_current_project_access
 from django.core.mail import send_mail
 from django.utils import timezone
-from .permissions import DynamicPermission
 from django.utils.dateparse import parse_date
 from django.db.models.deletion import ProtectedError
 from .models import  User,UserContact, UserAddress, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask, Comment
+from django.contrib.auth.models import Permission
+from django.db.models import Prefetch
+from django.contrib.contenttypes.models import ContentType
+from django.apps import apps
+from .permissions import DynamicPermission
 from .serializers import(
     UserCreateSerializer,UserSerializer,UserUpdateSerializer,ProfileSerializer,
     StatusSerializer,ForgotPasswordSerializer,ResetPasswordSerializer,
@@ -27,249 +31,6 @@ from .serializers import(
 )
 import json
 from .utils import(PASSWORD_RESET, VERIFY, send_otp, send_welcome_email, verify_otp,get_user_role,is_super_admin_related_user,admin_cannot_access_user,)
-from .permissions import (
-    MODEL_NAMES,
-    MODEL_PERMISSIONS,
-    ACTIONS,
-    load_permission_data,
-    save_permission_data,
-    get_effective_permissions,
-    validate_permissions,
-)
-
-
-class PermissionView(APIView):
-
-    permission_classes = [IsAuthenticated]
-
-    # GET PERMISSIONS
-    def get(self, request):
-
-        role = get_user_role(request.user)
-
-        if not role:
-            return Response(
-                {"detail": "User role not found."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        permissions = get_effective_permissions(role)
-
-        model = request.query_params.get("model")
-
-        if model:
-
-            model = model.lower().strip()
-
-            if model not in MODEL_NAMES:
-                return Response(
-                    {"detail": "Invalid model name."},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            return Response({
-                "role": role,
-                "model": model,
-                "permissions": permissions.get(model, {})
-            })
-
-        return Response({
-            "role": role,
-            "permissions": permissions
-        })
-
-
-    # GIVE PERMISSION
-    def post(self, request):
-
-        current_role = get_user_role(request.user)
-
-        if current_role not in ["super admin", "admin"]:
-            return Response(
-                {"detail": "Only Super Admin and Admin can give permissions."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        role = (request.data.get("role") or "").lower().strip()
-        model = (request.data.get("model") or "").lower().strip()
-        new_permissions = request.data.get("permissions")
-
-        if role not in MODEL_PERMISSIONS:
-            return Response(
-                {"detail": "Invalid role."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if current_role == "admin" and role == "super admin":
-            return Response(
-                {"detail": "Admin cannot give permissions to Super Admin."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        if model not in MODEL_NAMES:
-            return Response(
-                {"detail": "Invalid model name."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if not validate_permissions(new_permissions):
-            return Response(
-                {"detail": "Invalid permissions data."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        data = load_permission_data()
-
-        data.setdefault("permissions", {})
-        data.setdefault("history", [])
-        data.setdefault("permission_meta", {})
-
-        role_data = data["permissions"].setdefault(role, {})
-
-        if model in role_data:
-            return Response(
-                {"detail": "Permission already exists. Use PUT to update."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        role_data[model] = new_permissions.copy()
-
-        data["permission_meta"].setdefault(role, {})
-
-        data["permission_meta"][role][model] = {
-            "granted_by": request.user.id,
-            "granted_by_role": current_role,
-            "last_changed_by": request.user.id,
-            "last_changed_by_role": current_role
-        }
-
-        data["history"].append({
-            "role": role,
-            "model": model,
-            "action": "grant",
-            "permissions": new_permissions.copy(),
-            "granted_by": request.user.id,
-            "granted_by_role": current_role,
-            "date": datetime.now(timezone.utc).isoformat()
-        })
-
-        save_permission_data(data)
-
-        return Response(
-            {
-                "message": "Permissions granted successfully.",
-                "role": role,
-                "model": model,
-                "permissions": new_permissions
-            },
-            status=status.HTTP_201_CREATED
-        )
-
-
-    # UPDATE PERMISSION
-    def put(self, request):
-
-        current_role = get_user_role(request.user)
-
-        if current_role not in ["super admin", "admin"]:
-            return Response(
-                {"detail": "Only Super Admin and Admin can update permissions."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        role = (request.data.get("role") or "").lower().strip()
-        model = (request.data.get("model") or "").lower().strip()
-        new_permissions = request.data.get("permissions")
-
-        if role not in MODEL_PERMISSIONS:
-            return Response(
-                {"detail": "Invalid role."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if model not in MODEL_NAMES:
-            return Response(
-                {"detail": "Invalid model name."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if current_role == "admin" and role == "super admin":
-            return Response(
-                {"detail": "Admin cannot update Super Admin permissions."},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        if not validate_permissions(new_permissions):
-            return Response(
-                {"detail": "Invalid permissions data."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        data = load_permission_data()
-
-        data.setdefault("permissions", {})
-        data.setdefault("history", [])
-        data.setdefault("permission_meta", {})
-
-        role_data = data["permissions"].get(role, {})
-
-        if model not in role_data:
-            return Response(
-                {"detail": "Permission record not found. Use POST first."},
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        meta = data["permission_meta"].get(role, {}).get(model)
-
-        if not meta:
-            return Response(
-                {"detail": "Permission ownership information not found."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # Admin can update only permissions last managed by himself.
-        if current_role == "admin":
-
-            if (
-                meta.get("last_changed_by_role") != "admin"
-                or meta.get("last_changed_by") != request.user.id
-            ):
-                return Response(
-                    {
-                        "detail": (
-                            "Admin cannot update permissions "
-                            "granted or modified by Super Admin or another Admin."
-                        )
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-        old_permissions = role_data[model].copy()
-
-        role_data[model].update(new_permissions)
-
-        meta["last_changed_by"] = request.user.id
-        meta["last_changed_by_role"] = current_role
-
-        data["history"].append({
-            "role": role,
-            "model": model,
-            "action": "update",
-            "old_permissions": old_permissions,
-            "new_permissions": role_data[model].copy(),
-            "updated_by": request.user.id,
-            "updated_by_role": current_role,
-            "date": datetime.now(timezone.utc).isoformat()
-        })
-
-        save_permission_data(data)
-
-        return Response({
-            "message": "Permissions updated successfully.",
-            "role": role,
-            "model": model,
-            "permissions": role_data[model]
-        })
 
 
 class Pagination(PageNumberPagination):
@@ -288,8 +49,7 @@ DEFAULT_STATUSES = [
     "Cancelled"
 ]
 class StatusListCreateView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="status"
+    permission_classes = [IsAuthenticated]
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -334,8 +94,7 @@ class StatusListCreateView(APIView):
         return Response(serializer.data,status=status.HTTP_201_CREATED)
     
 class StatusDetailView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="status"
+    permission_classes = [IsAuthenticated]
 
     def get_object(self, id):
         return get_object_or_404(Status, pk=id)
@@ -390,9 +149,9 @@ class StatusDetailView(APIView):
         return Response({"detail": "Status deleted successfully."},status=status.HTTP_200_OK)
 
 class UserListCreateView(APIView):
-    permission_classes=[IsAuthenticated,DynamicPermission]
+    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_model="user"
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    permission_model = "user"
 
     def get(self,request):
         users=User.objects.order_by('id')
@@ -485,7 +244,7 @@ class UserListCreateView(APIView):
             key: request.data.get(key)
             for key in request.data
         }
-        for field in ["contacts", "addresses"]:
+        for field in ["contacts", "addresses","profile_permissions"]:
             value = data.get(field)
 
             if isinstance(value, str):
@@ -514,8 +273,10 @@ class UserListCreateView(APIView):
     
 class UserDetailView(APIView):
     permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_model="user"
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    permission_model = "user"
+
+
     def get_permission_action(self, request):
         if (
             request.method == "PATCH"
@@ -659,8 +420,7 @@ DEFAULT_PROFILES=[
 ]
 
 class ProfileListCreateView(APIView):
-    permission_classes=[IsAuthenticated, DynamicPermission]
-    permission_model="profile"
+    permission_classes=[IsAuthenticated]
 
     def initial(self,request,*args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -746,6 +506,8 @@ class ProfileListCreateView(APIView):
         role = get_user_role(request.user)
         if role not in ["super admin", "admin"]:
             return Response({"detail": "you do not have permission to create profiles."},status=status.HTTP_403_FORBIDDEN )
+        if "permissions" in request.data:
+            return Response({"permissions": "Create the profile first. Assign permissions through the Profile update API."},status=status.HTTP_400_BAD_REQUEST)
         
         serializer= ProfileSerializer(data=request.data, context={"request":request})
         serializer.is_valid(raise_exception=True)
@@ -753,8 +515,7 @@ class ProfileListCreateView(APIView):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 class ProfileDetailView(APIView):
-    permission_classes=[IsAuthenticated, DynamicPermission]
-    permission_model= "profile"
+    permission_classes=[IsAuthenticated]
 
     def get_object(self, id):
         return get_object_or_404(Profile, pk=id)
@@ -773,14 +534,18 @@ class ProfileDetailView(APIView):
         return self._update(request, id, partial=True)
 
     def _update(self, request, id, partial):
-        if get_user_role(request.user) not in ["super admin", "admin"]:
+        role = get_user_role(request.user)
+        if "permissions" in request.data and role != "super admin":
+            return Response({"detail": "Only Super Admin can update profile permissions."},status=status.HTTP_403_FORBIDDEN)
+        
+        if role not in ["super admin", "admin"]:
             return Response({"detail": "you do not have permission to update profiles."},status=status.HTTP_403_FORBIDDEN)
         
         profile= self.get_object(id)
         # if profile.is_default:
         #     return Response({"detail":"Default profile cannot be modified."}, status= status.HTTP_400_BAD_REQUEST)
         if (
-            get_user_role(request.user) == "admin"
+            role == "admin"
             and profile.created_by 
             and get_user_role(profile.created_by) == "super admin"
         ):
@@ -812,7 +577,36 @@ class ProfileDetailView(APIView):
         
         return Response({"detail": "Profile Deleted successfully"}, status=status.HTTP_200_OK)
 
-    
+
+class AllPermissionsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+
+        permissions = Permission.objects.filter(
+            content_type__app_label= "UserModel"
+        ).select_related("content_type"
+        ).order_by(
+            "content_type__model",
+            "codename"
+        )
+
+        response_data = {}
+
+        for permission in permissions:
+            model_name = permission.content_type.model
+
+            if model_name not in response_data:
+                response_data[model_name] = []
+
+            response_data[model_name].append({
+                "id": permission.id,
+                "name": permission.name,
+                "codename": permission.codename,
+                "content_type_id": permission.content_type_id
+            })
+
+        return Response(response_data)   
 
 #OTP
 class SendOTPView(APIView):
@@ -996,8 +790,7 @@ class LoginView(APIView):
 #CLIENTS
 
 class ClientListCreateView(APIView):
-    permission_classes=[IsAuthenticated, DynamicPermission]
-    permission_model= "client"
+    permission_classes=[IsAuthenticated]
 
     def get(self,request):
         clients= Client.objects.select_related("created_by","modified_by")
@@ -1059,8 +852,7 @@ class ClientListCreateView(APIView):
 
 
 class ClientDetailView(APIView):
-    permission_classes=[IsAuthenticated, DynamicPermission]
-    permission_model="client"
+    permission_classes=[IsAuthenticated]
 
     def get_object(self,id):
         return get_object_or_404(Client,pk=id)
@@ -1110,8 +902,7 @@ DEFAULT_PROJECT_TYPES = [
     "Digital Marketing",
 ]
 class ProjectTypeListCreateView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="project_type"
+    permission_classes = [IsAuthenticated]
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -1162,8 +953,7 @@ class ProjectTypeListCreateView(APIView):
 
 
 class ProjectTypeDetailView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="project_type"
+    permission_classes = [IsAuthenticated]
 
     def get_object(self, id):
         return get_object_or_404(Project_Type, pk=id)
@@ -1297,9 +1087,9 @@ def send_manager_notification(project):
         print("Manager email failed")
 
 class ProjectListCreateView(APIView):
-    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_classes=[IsAuthenticated]
     parser_classes= [MultiPartParser, FormParser, JSONParser]
-    permission_model="project"
+
     def get(self, request):
         projects= Project.objects.select_related('client','user_client','manager','created_by','modified_by','project_type','status').order_by("-id")
 
@@ -1501,10 +1291,10 @@ class ProjectListCreateView(APIView):
 
 class ProjectDetailView(APIView):
 
-    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_classes=[IsAuthenticated]
     parser_classes=[MultiPartParser, FormParser, JSONParser]
-    permission_model="project"
-    
+
+
     def get_object(self,id):
         return get_object_or_404(Project, pk=id)
 
@@ -1769,8 +1559,7 @@ class ProjectDetailView(APIView):
         return Response({"detail": f" Attachement(s) has been  deleted."},status=status.HTTP_200_OK,) 
 
 class ProjectMappingListCreateView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="project_mapping"
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
         role=get_user_role(request.user)
@@ -1841,8 +1630,7 @@ class ProjectMappingListCreateView(APIView):
 
 
 class ProjectMappingDetailView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="project_mapping"
+    permission_classes = [IsAuthenticated]
 
     def get_object(self, mapping_id):
         return get_object_or_404(ProjectMapping, id=mapping_id)
@@ -2143,8 +1931,7 @@ class ProjectPercentageView(APIView):
 
 # PROJECT TASK
 class ProjectTaskListCreateView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="project_task"
+    permission_classes = [IsAuthenticated]
     
     def get(self, request):    
         tasks = ProjectTask.objects.select_related(
@@ -2301,8 +2088,7 @@ class ProjectTaskListCreateView(APIView):
     
 
 class ProjectTaskDetailView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="project_task"
+    permission_classes = [IsAuthenticated]
 
     def get_object(self, id):    
         return get_object_or_404(ProjectTask, pk=id, is_deleted=False)
@@ -2452,8 +2238,7 @@ class ProjectTaskDetailView(APIView):
 # SUBTASK
 
 class SubTaskListCreateView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="subtask"
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
         role = get_user_role(request.user)
@@ -2513,8 +2298,7 @@ class SubTaskListCreateView(APIView):
 
 
 class SubTaskDetailView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="subtask"
+    permission_classes = [IsAuthenticated]
 
     def get_object(self, id):
         return get_object_or_404(SubTask, pk=id)
@@ -2678,8 +2462,7 @@ class SubTaskDetailView(APIView):
 
 # TASK COMMENT
 class CommentCreateView(APIView):
-    permission_classes = [IsAuthenticated,DynamicPermission]
-    permission_model="comment"
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
 
@@ -2849,8 +2632,7 @@ class CommentCreateView(APIView):
 
 
 class CommentDetailView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model="comment"
+    permission_classes = [IsAuthenticated]
 
     def get(self, request, comment_id):
 
@@ -3036,9 +2818,7 @@ class CommentDetailView(APIView):
         return Response({"detail": "Comment deleted successfully."},status=status.HTTP_200_OK)
 
 class MassUpdateView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model = "user"
-    permission_action = "mass_update"
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         model_name = request.data.get("model", "")
@@ -3291,9 +3071,7 @@ class MassUpdateView(APIView):
 
 
 class MassDeleteView(APIView):
-    permission_classes = [IsAuthenticated, DynamicPermission]
-    permission_model = "user"
-    permission_action = "mass_delete"
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
 
