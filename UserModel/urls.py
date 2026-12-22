@@ -36,11 +36,13 @@ from .views import (
     ProjectRestoreView,
     ProjectTaskRestoreView,
     ProjectPercentageView,
+    PermissionView,
     )
 
 
 
 urlpatterns= [
+    path("permissions/",PermissionView.as_view(), name="permission-management"),
     path('status/', StatusListCreateView.as_view()),
     path('status/<int:id>/', StatusDetailView.as_view()),
     path("users/",UserListCreateView.as_view()),

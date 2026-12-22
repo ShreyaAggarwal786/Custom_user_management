@@ -10,6 +10,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import transaction
 from django.db.models import Q, F
+from datetime import datetime, timezone
 from .utils import has_current_project_access
 from django.core.mail import send_mail
 from django.utils import timezone
@@ -24,10 +25,252 @@ from .serializers import(
     ClientSerializer,ProjectSerializer,ProjectAttachementSerializer,ProjectMappingSerializer,SubTaskSerializer,
     ProjectTypeSerializer,ProjectTaskSerializer,CommentSerializer,
 )
-
-from .utils import(PASSWORD_RESET, VERIFY, send_otp, send_welcome_email, verify_otp,get_user_role,is_super_admin_related_user,admin_cannot_access_user,)
-
 import json
+from .utils import(PASSWORD_RESET, VERIFY, send_otp, send_welcome_email, verify_otp,get_user_role,is_super_admin_related_user,admin_cannot_access_user,)
+from .permissions import (
+    MODEL_NAMES,
+    MODEL_PERMISSIONS,
+    ACTIONS,
+    load_permission_data,
+    save_permission_data,
+    get_effective_permissions,
+    validate_permissions,
+)
+
+
+class PermissionView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    # GET PERMISSIONS
+    def get(self, request):
+
+        role = get_user_role(request.user)
+
+        if not role:
+            return Response(
+                {"detail": "User role not found."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        permissions = get_effective_permissions(role)
+
+        model = request.query_params.get("model")
+
+        if model:
+
+            model = model.lower().strip()
+
+            if model not in MODEL_NAMES:
+                return Response(
+                    {"detail": "Invalid model name."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            return Response({
+                "role": role,
+                "model": model,
+                "permissions": permissions.get(model, {})
+            })
+
+        return Response({
+            "role": role,
+            "permissions": permissions
+        })
+
+
+    # GIVE PERMISSION
+    def post(self, request):
+
+        current_role = get_user_role(request.user)
+
+        if current_role not in ["super admin", "admin"]:
+            return Response(
+                {"detail": "Only Super Admin and Admin can give permissions."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        role = (request.data.get("role") or "").lower().strip()
+        model = (request.data.get("model") or "").lower().strip()
+        new_permissions = request.data.get("permissions")
+
+        if role not in MODEL_PERMISSIONS:
+            return Response(
+                {"detail": "Invalid role."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if current_role == "admin" and role == "super admin":
+            return Response(
+                {"detail": "Admin cannot give permissions to Super Admin."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if model not in MODEL_NAMES:
+            return Response(
+                {"detail": "Invalid model name."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not validate_permissions(new_permissions):
+            return Response(
+                {"detail": "Invalid permissions data."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        data = load_permission_data()
+
+        data.setdefault("permissions", {})
+        data.setdefault("history", [])
+        data.setdefault("permission_meta", {})
+
+        role_data = data["permissions"].setdefault(role, {})
+
+        if model in role_data:
+            return Response(
+                {"detail": "Permission already exists. Use PUT to update."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        role_data[model] = new_permissions.copy()
+
+        data["permission_meta"].setdefault(role, {})
+
+        data["permission_meta"][role][model] = {
+            "granted_by": request.user.id,
+            "granted_by_role": current_role,
+            "last_changed_by": request.user.id,
+            "last_changed_by_role": current_role
+        }
+
+        data["history"].append({
+            "role": role,
+            "model": model,
+            "action": "grant",
+            "permissions": new_permissions.copy(),
+            "granted_by": request.user.id,
+            "granted_by_role": current_role,
+            "date": datetime.now(timezone.utc).isoformat()
+        })
+
+        save_permission_data(data)
+
+        return Response(
+            {
+                "message": "Permissions granted successfully.",
+                "role": role,
+                "model": model,
+                "permissions": new_permissions
+            },
+            status=status.HTTP_201_CREATED
+        )
+
+
+    # UPDATE PERMISSION
+    def put(self, request):
+
+        current_role = get_user_role(request.user)
+
+        if current_role not in ["super admin", "admin"]:
+            return Response(
+                {"detail": "Only Super Admin and Admin can update permissions."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        role = (request.data.get("role") or "").lower().strip()
+        model = (request.data.get("model") or "").lower().strip()
+        new_permissions = request.data.get("permissions")
+
+        if role not in MODEL_PERMISSIONS:
+            return Response(
+                {"detail": "Invalid role."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if model not in MODEL_NAMES:
+            return Response(
+                {"detail": "Invalid model name."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if current_role == "admin" and role == "super admin":
+            return Response(
+                {"detail": "Admin cannot update Super Admin permissions."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if not validate_permissions(new_permissions):
+            return Response(
+                {"detail": "Invalid permissions data."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        data = load_permission_data()
+
+        data.setdefault("permissions", {})
+        data.setdefault("history", [])
+        data.setdefault("permission_meta", {})
+
+        role_data = data["permissions"].get(role, {})
+
+        if model not in role_data:
+            return Response(
+                {"detail": "Permission record not found. Use POST first."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        meta = data["permission_meta"].get(role, {}).get(model)
+
+        if not meta:
+            return Response(
+                {"detail": "Permission ownership information not found."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Admin can update only permissions last managed by himself.
+        if current_role == "admin":
+
+            if (
+                meta.get("last_changed_by_role") != "admin"
+                or meta.get("last_changed_by") != request.user.id
+            ):
+                return Response(
+                    {
+                        "detail": (
+                            "Admin cannot update permissions "
+                            "granted or modified by Super Admin or another Admin."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        old_permissions = role_data[model].copy()
+
+        role_data[model].update(new_permissions)
+
+        meta["last_changed_by"] = request.user.id
+        meta["last_changed_by_role"] = current_role
+
+        data["history"].append({
+            "role": role,
+            "model": model,
+            "action": "update",
+            "old_permissions": old_permissions,
+            "new_permissions": role_data[model].copy(),
+            "updated_by": request.user.id,
+            "updated_by_role": current_role,
+            "date": datetime.now(timezone.utc).isoformat()
+        })
+
+        save_permission_data(data)
+
+        return Response({
+            "message": "Permissions updated successfully.",
+            "role": role,
+            "model": model,
+            "permissions": role_data[model]
+        })
+
 
 class Pagination(PageNumberPagination):
     page_size=10
@@ -1056,7 +1299,7 @@ def send_manager_notification(project):
 class ProjectListCreateView(APIView):
     permission_classes=[IsAuthenticated, DynamicPermission]
     parser_classes= [MultiPartParser, FormParser, JSONParser]
-    permission_model="[roject]"
+    permission_model="project"
     def get(self, request):
         projects= Project.objects.select_related('client','user_client','manager','created_by','modified_by','project_type','status').order_by("-id")
 
@@ -1199,35 +1442,18 @@ class ProjectListCreateView(APIView):
             projects = projects.filter(date_of_completion=date_value)
         
         role = get_user_role(request.user)
-        # if role == "super admin":
-        #     pass
-
-        # elif role == "admin":
-        #     projects = projects.exclude(
-        #         created_by__profile__role__iexact="super admin"
-        #     )
         if role in ["super admin", "admin"]:
             pass
        
         elif role == "manager":
             projects = projects.filter(manager=request.user)
-        # elif request.user.profile is not None and request.user.profile.role.lower() == 'team leader':
-        # elif role == "team leader": 
-        #     projects = projects.filter(
-        #         is_deleted=False,
-        #         team_leader_mappings__assigned_to=request.user
-        #     ).distinct()
+        
         elif role == "team leader":
             projects = projects.filter(
                 is_deleted=False,
                 project_mappings__assigned_to=request.user
             ).distinct()
-        # elif request.user.profile is not None and request.user.profile.role.lower() == "developer":
-        # elif role == "developer":
-        #     projects = projects.filter(
-        #         is_deleted=False,
-        #         team_leader_mappings__assigned_to=request.user
-        #     ).distinct()
+        
         elif role == "developer":
             projects = projects.filter(
                 is_deleted=False,
@@ -1277,7 +1503,7 @@ class ProjectDetailView(APIView):
 
     permission_classes=[IsAuthenticated, DynamicPermission]
     parser_classes=[MultiPartParser, FormParser, JSONParser]
-    pemission_model="project"
+    permission_model="project"
     
     def get_object(self,id):
         return get_object_or_404(Project, pk=id)
@@ -1299,9 +1525,9 @@ class ProjectDetailView(APIView):
         elif role == "manager":
             if project.manager_id != request.user.id:
                 return Response({"detail": "You do not have permission to access this project."},status=status.HTTP_403_FORBIDDEN)
-        elif role in ['team leader', 'developer']:
-            if not has_current_project_access(request.user, project):
-                return Response({"detail": "You are not assigned to this project."}, status=status.HTTP_403_FORBIDDEN)
+        # elif role in ['team leader', 'developer']:
+        #     if not has_current_project_access(request.user, project):
+        #         return Response({"detail": "You are not assigned to this project."}, status=status.HTTP_403_FORBIDDEN)
         
         elif role == 'team leader':
             mapping_exists = ProjectMapping.objects.filter(project=project,assigned_to=request.user).exists()
@@ -1698,6 +1924,18 @@ class ProjectMappingDetailView(APIView):
                     return Response({"remove_assigned_to": f"User {removed_user.id} is not assigned to this project."},status=status.HTTP_400_BAD_REQUEST)
 
                 removed_role = get_user_role(removed_user)
+                if role == "manager":
+                    assigner_id = assigned_by.get(str(removed_user.id))
+
+                    assigner = User.objects.select_related("profile").filter(
+                        id=assigner_id
+                    ).first() if assigner_id else None
+
+                    if assigner and get_user_role(assigner) in ["super admin", "admin"]:
+                        return Response(
+                            {"detail": "Manager cannot remove an assignment made by Admin or Super Admin."},
+                            status=status.HTTP_403_FORBIDDEN
+                        )
 
                 if removed_role not in ["team leader", "developer"]:
                     return Response({"remove_assigned_to": "Only Team Leaders and Developers can be removed."},status=status.HTTP_400_BAD_REQUEST)
@@ -1738,21 +1976,38 @@ class ProjectMappingDetailView(APIView):
                 ProjectTask.objects.filter(project=mapping.project,assign_by=team_leader).update(assign_by=None)
 
                 SubTask.objects.filter(task__project=mapping.project,assign_by=team_leader).update(assign_by=None)
+                mapping.assigned_by = assigned_by
+                mapping.save(update_fields=["assigned_by"])
 
             # Evaluate Developers assigned by the removed Team Leaders.
             for developer_id, developer in affected_developers.items():
 
                 assigned_by[str(developer_id)] = None
 
+                mapping.assigned_by = assigned_by
+                mapping.save(update_fields=["assigned_by"])
+
                 if not has_current_project_access(developer,mapping.project):
                     mapping.assigned_to.remove(developer)
                     assigned_by.pop(str(developer_id), None)
 
             # Process directly removed Developers.
-            for developer in remove_users:
-                if get_user_role(developer) == "developer":
-                    mapping.assigned_to.remove(developer)
-                    assigned_by.pop(str(developer.id), None)
+            # for developer in remove_users:
+            #     if get_user_role(developer) == "developer":
+            #         mapping.assigned_to.remove(developer)
+            #         assigned_by.pop(str(developer.id), None)
+
+            for removed_user in remove_users:
+                if get_user_role(removed_user) != "developer":
+                    continue
+
+                assigned_by[str(removed_user.id)] = None
+                mapping.assigned_by = assigned_by
+                mapping.save(update_fields=["assigned_by"])
+
+                if not has_current_project_access(removed_user, mapping.project):
+                    mapping.assigned_to.remove(removed_user)
+                    assigned_by.pop(str(removed_user.id), None)
 
             mapping.assigned_by = assigned_by
             mapping.modified_by = request.user
@@ -1890,8 +2145,8 @@ class ProjectPercentageView(APIView):
 class ProjectTaskListCreateView(APIView):
     permission_classes = [IsAuthenticated, DynamicPermission]
     permission_model="project_task"
-    def get(self, request):
-        
+    
+    def get(self, request):    
         tasks = ProjectTask.objects.select_related(
             'project',
             'status',
@@ -2054,6 +2309,8 @@ class ProjectTaskDetailView(APIView):
 
     def get(self, request, id):
         task = get_object_or_404(ProjectTask,pk=id)
+        if not has_current_project_access(request.user, task.project):
+            return Response({"detail": "You do not have access to this project."},status=status.HTTP_403_FORBIDDEN)
 
         if task.is_deleted:
             return Response({"detail": "Task is deleted."},status=status.HTTP_404_NOT_FOUND)
@@ -2061,9 +2318,9 @@ class ProjectTaskDetailView(APIView):
         role = request.user.profile.role.lower() if (
             request.user.profile and request.user.profile.role
         ) else ""
-        if role in ["team leader", "developer"]:
-            if not has_current_project_access(request.user, task.project):
-                return Response({"detail": "You no longer have access to this project."},status=status.HTTP_403_FORBIDDEN)
+        # if role in ["team leader", "developer"]:
+        #     if not has_current_project_access(request.user, task.project):
+        #         return Response({"detail": "You no longer have access to this project."},status=status.HTTP_403_FORBIDDEN)
         
         if role in ["super admin", "admin"]:
             pass
@@ -2102,6 +2359,8 @@ class ProjectTaskDetailView(APIView):
         action = request.data.get("action", "").lower()
         if action == "delete":
             task = get_object_or_404(ProjectTask, pk=id)
+            if not has_current_project_access(request.user, task.project):
+                return Response({"detail": "You do not have access to this project."}, status=status.HTTP_403_FORBIDDEN)
             if task.is_deleted:
                 return Response({"detail": "Task is already deleted."},status=status.HTTP_400_BAD_REQUEST)
             
@@ -2130,10 +2389,12 @@ class ProjectTaskDetailView(APIView):
     def _update(self, request, id, partial):
         task = self.get_object(id)
         role= get_user_role(request.user)
+        if not has_current_project_access(request.user, task.project):
+            return Response({"detail": "You do not have access to this project."}, status=status.HTTP_403_FORBIDDEN )
 
-        if role in ["team leader", "developer"]:
-            if not has_current_project_access(request.user, task.project):
-                return Response({"detail": "You no longer have access to this project."},status=status.HTTP_403_FORBIDDEN)
+        # if role in ["team leader", "developer"]:
+        #     if not has_current_project_access(request.user, task.project):
+        #         return Response({"detail": "You no longer have access to this project."},status=status.HTTP_403_FORBIDDEN)
         
         if role not in ["super admin", "admin", "manager", "team leader","developer"]:
             return Response({"detail": "You do not have permission to update tasks."},status=status.HTTP_403_FORBIDDEN)
@@ -2165,9 +2426,21 @@ class ProjectTaskDetailView(APIView):
             if set(request.data.keys()) != {"task_status"}:
                 return Response({"detail": "Developer can update only task status."},status=status.HTTP_403_FORBIDDEN)
 
+        # elif role == "manager":
+        #     if task.created_by_id != request.user.id:
+        #         return Response({"detail": "You can only update tasks created by you."},status=status.HTTP_403_FORBIDDEN)
         elif role == "manager":
-            if task.created_by_id != request.user.id:
-                return Response({"detail": "You can only update tasks created by you."},status=status.HTTP_403_FORBIDDEN)
+            if not (
+                task.created_by_id == request.user.id
+                or (
+                    task.project.manager_id == request.user.id
+                    and creator_role == "team leader"
+                )
+            ):
+                return Response(
+                    {"detail": "You can update only your own or Team Leader created tasks."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
         
         serializer = ProjectTaskSerializer(task,data=request.data,partial=partial,context={"request": request})
         serializer.is_valid(raise_exception=True)
@@ -2200,7 +2473,7 @@ class SubTaskListCreateView(APIView):
         elif role == "developer":
             accessible_project_ids = [
                 project.id
-                for project in Project.objects.filter(project_mappings__assigned_to=request.user,is_deleted=False).distinct()
+                for project in Project.objects.filter(is_deleted=False)
                 if has_current_project_access(request.user, project)
             ]
 

@@ -227,7 +227,7 @@ def has_current_project_access(user, project):
 
     role = get_user_role(user)
 
-    if role == "super admin" or role == "admin":
+    if role in ["super admin" ,"admin"]:
         return True
 
     if role == "manager":
@@ -248,11 +248,11 @@ def has_current_project_access(user, project):
         return False
 
     assigner_ids = []
+    if mapping:
+        mapping_assigner = (mapping.assigned_by or {}).get(str(user.id))
 
-    mapping_assigner = (mapping.assigned_by or {}).get(str(user.id))
-
-    if mapping_assigner:
-        assigner_ids.append(mapping_assigner)
+        if mapping_assigner:
+            assigner_ids.append(mapping_assigner)
 
     task_assigners = ProjectTask.objects.filter(
         project=project,
