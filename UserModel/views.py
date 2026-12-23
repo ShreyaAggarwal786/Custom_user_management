@@ -578,35 +578,6 @@ class ProfileDetailView(APIView):
         return Response({"detail": "Profile Deleted successfully"}, status=status.HTTP_200_OK)
 
 
-class AllPermissionsView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def get(self, request):
-
-        permissions = Permission.objects.filter(
-            content_type__app_label= "UserModel"
-        ).select_related("content_type"
-        ).order_by(
-            "content_type__model",
-            "codename"
-        )
-
-        response_data = {}
-
-        for permission in permissions:
-            model_name = permission.content_type.model
-
-            if model_name not in response_data:
-                response_data[model_name] = []
-
-            response_data[model_name].append({
-                "id": permission.id,
-                "name": permission.name,
-                "codename": permission.codename,
-                "content_type_id": permission.content_type_id
-            })
-
-        return Response(response_data)   
 
 #OTP
 class SendOTPView(APIView):
