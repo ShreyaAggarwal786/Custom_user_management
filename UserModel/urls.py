@@ -7,7 +7,7 @@ from .views import (
     UserListCreateView,
     StatusListCreateView,
     StatusDetailView,
-    ProfileListCreateView,
+    ProfileListCreateView, 
     ProfileDetailView,
     VerifyOTPView,
     LoginView,

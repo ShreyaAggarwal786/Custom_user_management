@@ -7,6 +7,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.db.models.functions import Lower
 from django.contrib.auth.models import Permission
+from  .permissions import get_user_role
 
 
 class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
@@ -516,32 +517,55 @@ class UserCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({ 'profile': 'Profile does not exist.'})
         attrs['profile'] = profile 
 
-        profile_permissions = attrs.get("profile_permissions")
         request = self.context.get("request")
-        actor_role = get_user_role(request.user) if request else None
+        if not request:
+            raise serializers.ValidationError("Request context is required.")
 
-        if not profile.permissions_configured:
+        role = get_user_role(request.user)
+        profile = attrs["profile"]
 
-            if profile_permissions is None:
-                raise serializers.ValidationError({ "profile_permissions": "Permissions are required for the first user of this profile."})
+        if role == "admin" and profile.role.lower() in ["admin", "super admin"]:
+            raise serializers.ValidationError({ "profile": "Admin cannot create Admin or Super Admin users."})
 
-            if actor_role != "super admin":
-                raise serializers.ValidationError({ "profile_permissions": "Only Super Admin can configure profile permissions."})
+        if profile.role.lower() == "super admin":
+            if "profile_permissions" in attrs:
+                raise serializers.ValidationError({"profile_permissions": "Super Admin already has automatic access to all permissions."})
+        
+        elif profile.permissions_configured:
+            if "profile_permissions" in attrs:
+                raise serializers.ValidationError({ "profile_permissions": "This Profile is already configured."})
 
-            if len(profile_permissions) != len(set(profile_permissions)):
+        else:
+            if role not in ["admin", "super admin"]:
+                raise serializers.ValidationError({ "profile_permissions": "Only Admin or Super Admin can configure Profile permissions." })
+            if "profile_permissions" not in attrs:
+                raise serializers.ValidationError({ "profile_permissions": "Permissions are required for first-time Profile configuration."})
+
+            permission_ids = attrs["profile_permissions"]
+            if len(permission_ids) != len(set(permission_ids)):
                 raise serializers.ValidationError({ "profile_permissions": "Duplicate permission IDs are not allowed."})
 
-            permissions = Permission.objects.filter( id__in=profile_permissions )
+            # permissions = Permission.objects.filter( id__in=permission_ids, content_type__app_label="UserModel")
+            excluded_models = [
+                "status",
+                "project_type",
+                "usercontact",
+                "useraddress",
+                "projectattachement",
+            ]
 
-            if permissions.count() != len(profile_permissions):
-                raise serializers.ValidationError({ "profile_permissions": "One or more permission IDs are invalid."})
+            permissions = Permission.objects.filter(
+                id__in=permission_ids,
+                content_type__app_label="UserModel"
+            ).exclude(
+                content_type__model__in=excluded_models
+            )
 
+            if permissions.count() != len(permission_ids):
+                raise serializers.ValidationError({ "profile_permissions": "permission IDs are invalid."})
+            
             attrs["validated_profile_permissions"] = list(permissions)
 
-        elif profile_permissions is not None:
-            raise serializers.ValidationError({
-                "profile_permissions": "This profile's permissions are already configured."
-            })    
         if "contacts" in attrs:
             attrs["contacts"] = UserContactSerializer.validate_contact_list(attrs["contacts"])
         return attrs
@@ -551,7 +575,7 @@ class UserCreateSerializer(serializers.ModelSerializer):
         contacts = validated_data.pop("contacts")
         addresses = validated_data.pop("addresses", [])
         profile_permissions = validated_data.pop( "validated_profile_permissions", None)
-        # validated_data.pop("profile_permissions", None)
+        validated_data.pop("profile_permissions", None)
         password = validated_data.pop("password", None)
         # primary_contact = next( item for item in contacts if item.get("is_primary") and item.get("email"))
         primary_contact = next(item for item in contacts if item.get("is_primary") and item.get("email"))
@@ -561,7 +585,8 @@ class UserCreateSerializer(serializers.ModelSerializer):
         else:
             validated_data["is_password_default"] = False
 
-        user = User(**validated_data)
+        # user = User(**validated_data)
+        user = User.objects.create(**validated_data)
         user.set_password(password)
         if profile_permissions is not None:
             profile = validated_data["profile"]
@@ -570,13 +595,6 @@ class UserCreateSerializer(serializers.ModelSerializer):
             profile.save(update_fields=["permissions_configured"])
         user.save()
 
-        # primary_phone_item = next(
-        #     (
-        #         item for item in phone_items
-        #         if item.get("is_primary") is True
-        #     ),
-        #     phone_items[0]
-        # )
 
         for item in contacts:
             UserContact.objects.create(
@@ -1239,8 +1257,23 @@ class UserUpdateSerializer(serializers.ModelSerializer):
 
 #profile
 class ProfileSerializer(serializers.ModelSerializer):
-    permissions = serializers.PrimaryKeyRelatedField(many=True,queryset=Permission.objects.all(),required=False)
-    permissions = serializers.JSONField(required=False)
+    excluded_models = [
+        "status",
+        "project_type",
+        "usercontact",
+        "useraddress",
+        "projectattachement",
+    ]
+    # permissions = serializers.PrimaryKeyRelatedField(many=True,queryset=Permission.objects.all(),required=False)
+    permissions = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=Permission.objects.filter(
+            content_type__app_label="UserModel"
+            ).exclude(
+                content_type__model__in=excluded_models
+            ),
+            required=False)
+
     permissions_configured = serializers.BooleanField(read_only=True)
     class Meta:
         model= Profile
@@ -1265,18 +1298,36 @@ class ProfileSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("A profile with this role already exist.")
         return value
 
-    def validate_permissions(self, value):
-        permission_ids = [permission.id for permission in value]
+    def validate_permissions(self, permissions):
+        request = self.context.get("request")
+        if request and get_user_role(request.user) != "super admin":
+            raise serializers.ValidationError("Only Super Admin can update Profile permissions.")
+        
+        permission_ids = [permission.id for permission in permissions]   
         if len(permission_ids) != len(set(permission_ids)):
             raise serializers.ValidationError(  "Duplicate permission IDs are not allowed.")
-        return value
+    
+        return permissions
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        permissions = validated_data.pop("permissions", None)
+        instance = super().update(instance, validated_data)
+
+        if permissions is not None:
+            instance.permissions.set(permissions)
+            instance.permissions_configured = True
+            instance.save(update_fields=["permissions_configured"])
+
+        return instance
+
     def to_representation(self, instance):
         data = super().to_representation(instance)
-
         if instance.role and instance.role.lower() == "super admin":
             data["permissions"] = list(Permission.objects.filter(content_type__app_label="UserModel").values_list("id", flat=True))
 
         return data 
+    
     def validate(self,attrs):
         unknown_fields = set(self.initial_data.keys()) - set(self.fields.keys())
         if unknown_fields:
@@ -1289,18 +1340,6 @@ class ProfileSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         return Profile.objects.create(**validated_data)
 
-    @transaction.atomic
-    def update(self, instance, validated_data):
-        permissions = validated_data.pop("permissions", None)
-
-        instance = super().update(instance, validated_data)
-
-        if permissions is not None:
-            instance.permissions.set(permissions)
-            instance.permissions_configured = True
-            instance.save(update_fields=["permissions_configured"])
-
-        return instance
     
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField(

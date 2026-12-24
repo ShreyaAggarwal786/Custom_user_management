@@ -1,31 +1,101 @@
 $kind: http-request
-url: " http://127.0.0.1:8000/api/users/"
+url: " http://127.0.0.1:8000/api/users/60/"
 method: POST
 body:
   type: json
   content: "{\r
 
-    \    \"username\": \"shery\",\r
+    \    \"id\": 60,\r
 
-    \    \"email\": \"shreya@gmail.com\",\r
+    \    \"username\": \"rahul.sharma\",\r
 
-    \    \"password\": \"{{password}}\",\r
+    \    \"first_name\": \"Rahul\",\r
 
-    \    \"confirm_password\": \"{{password}}\",\r
+    \    \"last_name\": \"Sharmaaa\",\r
 
-    \    \"first_name\": \"Test\",\r
+    \    \"contacts\": [\r
 
-    \    \"last_name\": \"User\",\r
+    \        {\r
 
-    \    \"blood_group\": \"B+\",\r
+    \            \"email\": \"rahuls@gmail.com\",\r
 
-    \    \"date_of_birth\": \"2000-05-20\",\r
+    \            \"phone\": 628798172,\r
 
-    \    \"gender\": \"female\",\r
+    \            \"is_primary\": true\r
 
-    \    \"nationality\": \"indian\"\r
+    \        }\r
 
-    \    \r
+    \    ],\r
+
+    \    \"profile\": 29,\r
+
+    \    \"date_of_birth\": null,\r
+
+    \    \"gender\": null,\r
+
+    \    \"nationality\": null,\r
+
+    \    \"image\": null,\r
+
+    \    \"blood_group\": null,\r
+
+    \    \"addresses\": [\r
+
+    \        {\r
+
+    \            \"id\": 16,\r
+
+    \            \"address\": \"House No. 123\",\r
+
+    \            \"city\": \"Chandigarh\",\r
+
+    \            \"state\": \"Punjab\",\r
+
+    \            \"country\": \"India\",\r
+
+    \            \"zipcode\": \"160047\",\r
+
+    \            \"is_primary\": true\r
+
+    \        }\r
+
+    \    ],\r
+
+    \    \"emergency_contact_name\": null,\r
+
+    \    \"emergency_contact_number\": null,\r
+
+    \    \"emergency_contact_relationship\": null,\r
+
+    \    \"status\": \"active\",\r
+
+    \    \"created_by\": {\r
+
+    \        \"id\": 33,\r
+
+    \        \"first_name\": \"\",\r
+
+    \        \"last_name\": \"\",\r
+
+    \        \"email\": \"user1@yopmail.com\",\r
+
+    \        \"profile\": {\r
+
+    \            \"id\": 13,\r
+
+    \            \"role\": \"Admin\",\r
+
+    \            \"is_default\": true\r
+
+    \        }\r
+
+    \    },\r
+
+    \    \"created_at\": \"2026-12-16T10:32:47.202204+05:30\"\r
 
     }"
+auth:
+  type: bearer
+  credentials:
+    token: "{{json_web_token_0d5d}}"
 order: 2000
