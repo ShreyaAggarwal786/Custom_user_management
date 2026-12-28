@@ -581,6 +581,9 @@ class AllPermissionsView(APIView):
 
         excluded_models = [
             "status",
+            # "project_status",
+            # "task_status",
+            # "subtask_status"
             "project_type",
             "usercontact",
             "useraddress",

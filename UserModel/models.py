@@ -107,8 +107,6 @@ class UserContact(models.Model):
                 fields=["user"],
                 condition=(
                     models.Q(is_primary=True)),
-                    # & ~models.Q(email__isnull=True)
-                    # & ~models.Q(email="")),
                 name="unique_primary_user_email"
             ),
             models.CheckConstraint(
@@ -212,30 +210,9 @@ class Project_Type(BaseModel):
     def __str__(self):
         return self.project_type
 
-# class Project_Status(BaseModel):
-#     project_status= models.CharField(max_length=50)
-#     is_default= models.BooleanField(default=False)
-    
-#     class Meta:
-#         ordering=['-id']
-#         constraints= [models.UniqueConstraint(
-#             Lower('project_status'),
-#                   name= 'unique_project_status'
-#         )]
-#     def __str__(self):
-#         return self.project_status
 
-#project model
 class Project(BaseModel):
-    # Project_Status_Choices=[
-    #     ('Active','Active'),
-    #     ('Completed','Completed'),
-    #     ('Inprogress','Inprogress'),
-    #     ('Pending','Pending'),
-    #     ('Inactive','Inactive'),
-    # ]
     project_type= models.ForeignKey(Project_Type, on_delete=models.PROTECT, related_name="projects", null=True, blank=True)
-    # project_status= models.ForeignKey(Project_Status, on_delete=models.PROTECT, related_name="projects", null=True, blank=True)
     status = models.ForeignKey(Status,on_delete=models.PROTECT,related_name="new_projects",null=True,blank=True)
     project_title= models.CharField(max_length=100, blank=True, null= True)
     description= models.TextField(blank=True, null=True)
@@ -300,16 +277,7 @@ class ProjectMapping(BaseModel):
     assigned_by = models.JSONField(default=dict, blank=True)
     assigned_at = models.DateTimeField(null=True, blank=True)
 
-    # assigned_developers = models.JSONField(default=dict, blank=True)
-    # assigned_by = models.ForeignKey(
-    #     'User',
-    #     on_delete=models.PROTECT,
-    #     related_name='projects_assigned_by',
-    #     null=True,
-    #     blank=True
-    # )
-    # assigned_at = models.DateTimeField(auto_now_add=True)
-
+    
     class Meta:
         ordering = ['-id']
         constraints = [
@@ -321,20 +289,7 @@ class ProjectMapping(BaseModel):
         return f"{self.project}"
 
 
-# class Task_Status(BaseModel): 
-#     status= models.CharField(max_length=50)
-#     is_default= models.BooleanField(default=False)
-#     class Meta:
-#         ordering=['-id']
-#         constraints= [
-#             models.UniqueConstraint(
-#                 Lower('status'),
-#                 name= 'unique_task_status'
-#             )]
-#     def __str__(self):
-#         return self.status
 
-# Project Task Model
 class ProjectTask(BaseModel): 
     # task_status= models.ForeignKey(Task_Status, on_delete=models.PROTECT, related_name= "project_tasks", null=True, blank=True)
     status = models.ForeignKey(Status,on_delete=models.PROTECT,related_name="new_project_tasks", null=True, blank=True)
@@ -397,13 +352,12 @@ class SubTask(BaseModel):
         return self.title
 
 
+
 class Comment(BaseModel):
     task = models.ForeignKey('ProjectTask',on_delete=models.CASCADE,related_name='comments', blank= True, null=True)
     subtask = models.ForeignKey(SubTask,on_delete=models.CASCADE,related_name="comments",null=True,blank=True)
-    # user = models.ForeignKey('User',on_delete=models.PROTECT,related_name='task_comments', blank= True, null=True)
     comment = models.TextField(blank= True, null=True)
     class Meta:
         ordering=['-id']
     def __str__(self):
         return f"comment {self.id}"
-        # return f"Comment on Task {self.task_id} by {self.user_id}"

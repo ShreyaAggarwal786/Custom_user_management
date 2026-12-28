@@ -549,6 +549,9 @@ class UserCreateSerializer(serializers.ModelSerializer):
             excluded_models = [
                 "status",
                 "project_type",
+                # "project_status",
+                # "task_status",
+                # "subtask_status",
                 "usercontact",
                 "useraddress",
                 "projectattachement",
@@ -1260,6 +1263,9 @@ class ProfileSerializer(serializers.ModelSerializer):
     excluded_models = [
         "status",
         "project_type",
+        # "project_status",
+        # "task_status",
+        # "subtask_status"
         "usercontact",
         "useraddress",
         "projectattachement",
