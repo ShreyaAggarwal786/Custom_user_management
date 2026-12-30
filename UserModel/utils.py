@@ -195,14 +195,6 @@ def verify_otp(user, code, purpose):
 
 
 
-
-# def get_user_role(user):
-#     if user is None:
-#         return None
-#     if user.profile and user.profile.role:
-#         return user.profile.role.lower()
-#     return None
-
 def get_user_role(user):
     if not user or not user.is_authenticated:
         return None
@@ -322,5 +314,49 @@ def get_primary_email(user):
     ).exclude(
         email=""
     ).values_list("email", flat=True).first()
+
+
+
+#Issue Email
+def send_issue_email(issue):
+    developer= None
+    if issue.task:
+        developer= issue.task.assign_to
+    elif issue.subtask:
+        developer= issue.subtask.assign_to
+    if not developer:
+        return
+    primary_email= get_primary_email(developer)
+    if not primary_email:
+        return
+
+    
+    subject = f"New Issue Raised: {issue.title}"
+
+    message= f"""
+Hello {developer.first_name} {developer.last_name or 'Developer'},
+
+
+A new issue has been assigned to you.
+
+
+Issue Details:
+
+Title: {issue.title}
+Description: {issue.description or 'Not Provided'}
+Status: {issue.issue_status.status if issue.issue_status else "Not Assigned"}
+Priority: {issue.priority.priority_name}
+
+please check the issue.
+
+Thank You.
+"""
+    send_mail(
+        subject=subject,
+        message=message,
+        from_email= settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[primary_email],
+        fail_silently=True
+    )
 
 

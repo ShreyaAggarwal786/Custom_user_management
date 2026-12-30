@@ -291,7 +291,6 @@ class ProjectMapping(BaseModel):
 
 
 class ProjectTask(BaseModel): 
-    # task_status= models.ForeignKey(Task_Status, on_delete=models.PROTECT, related_name= "project_tasks", null=True, blank=True)
     status = models.ForeignKey(Status,on_delete=models.PROTECT,related_name="new_project_tasks", null=True, blank=True)
     project = models.ForeignKey('Project', on_delete=models.PROTECT, related_name='tasks', null=True, blank=True)
     assign_by = models.ForeignKey('User', on_delete=models.PROTECT, related_name='assigned_by_tasks', null=True, blank=True)
@@ -335,7 +334,6 @@ class SubTask(BaseModel):
 
     title = models.CharField(max_length=255, null=True,blank=True)
     description = models.TextField(blank=True, null=True)
-    # subtask_status = models.ForeignKey(Task_Status,on_delete=models.PROTECT,related_name="subtasks",null=True,blank=True)
     status = models.ForeignKey(Status,on_delete=models.PROTECT,related_name="new_subtasks",null=True,blank=True)
     is_deleted = models.BooleanField(default=False)
     subtask_start_date = models.DateField(blank=True,null=True)
@@ -361,3 +359,63 @@ class Comment(BaseModel):
         ordering=['-id']
     def __str__(self):
         return f"comment {self.id}"
+
+
+class Priority(models.Model):
+    priority_name = models.CharField(max_length=15, null=True,blank=True) 
+    level= models.PositiveIntegerField(unique=True)
+    class Meta:
+        ordering= ['-id']
+        constraints= [
+            models.UniqueConstraint(
+                Lower('priority_name'),
+                name="unique_priority"
+            )]
+    def __str__(self):
+        return self.priority_name
+
+    
+class Issues(BaseModel):
+    project= models.ForeignKey(Project, on_delete=models.PROTECT, related_name="issues", null= True, blank=True)
+    task= models.ForeignKey(ProjectTask, on_delete=models.PROTECT, related_name= "issues", null=True, blank=True)
+    subtask= models.ForeignKey(SubTask, on_delete=models.PROTECT, related_name= "issues", null= True, blank= True)
+    title= models.CharField(max_length=255, null=True, blank=True)
+    description= models.TextField(null=True, blank=True)
+    issue_status= models.ForeignKey(Status, on_delete=models.PROTECT, related_name='issues', null= True, blank= True)
+    priority= models.ForeignKey(Priority, on_delete=models.PROTECT, related_name='issues', null=True, blank=True)
+    resolved_at= models.DateTimeField(null=True, blank=True)
+    class Meta:
+        ordering=['-id']
+        constraints= [
+            models.UniqueConstraint(
+                fields=["title","project"],
+                condition= models.Q(
+                    project__isnull= False,
+                    task__isnull= True,
+                    subtask__isnull= True
+                ),
+                name= "unique_project_issue_title"
+            ),
+            models.UniqueConstraint(
+                fields=["title","task"],
+                condition= models.Q(
+                    project__isnull= True,
+                    task__isnull= False,
+                    subtask__isnull= True
+                ),
+                name= "unique_task_issue_title"
+            ),
+            models.UniqueConstraint(
+                fields=["title","subtask"],
+                condition= models.Q(
+                    project__isnull= True,
+                    task__isnull= True,
+                    subtask__isnull= False
+                ),
+                name= "unique_subtask_issue_title"
+            )
+        ]
+    
+    def __str__ (self):
+        return  self.title or f"issue {self.id}"
+

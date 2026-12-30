@@ -9,5 +9,6 @@ class CustomusermodelConfig(AppConfig):
 
     def ready(self):
         from . import permissions
+        import UserModel.signals
 
 

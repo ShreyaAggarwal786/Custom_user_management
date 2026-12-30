@@ -16,7 +16,7 @@ from django.core.mail import send_mail
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.db.models.deletion import ProtectedError
-from .models import  User,UserContact, UserAddress, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask, Comment
+from .models import  User,UserContact, UserAddress, Client,Status, Project,Project_Type, ProjectAttachement,ProjectMapping, Profile, ProjectTask,SubTask, Comment, Priority,Issues
 from django.contrib.auth.models import Permission
 from django.db.models import Prefetch
 from django.contrib.contenttypes.models import ContentType
@@ -27,7 +27,7 @@ from .serializers import(
     StatusSerializer,ForgotPasswordSerializer,ResetPasswordSerializer,
     SendOTPSerializer,VerifyOTPSerializer,LoginSerializer,
     ClientSerializer,ProjectSerializer,ProjectAttachementSerializer,ProjectMappingSerializer,SubTaskSerializer,
-    ProjectTypeSerializer,ProjectTaskSerializer,CommentSerializer,
+    ProjectTypeSerializer,ProjectTaskSerializer,CommentSerializer, PrioritySerializer, IssuesSerializer
 )
 import json
 from .utils import(PASSWORD_RESET, VERIFY, send_otp, send_welcome_email, verify_otp,get_user_role,is_super_admin_related_user,admin_cannot_access_user,)
@@ -527,7 +527,6 @@ class ProfileDetailView(APIView):
         # First retrieve the target Profile
         profile = self.get_object(id)
 
-        # Admin cannot update profiles created by Super Admin
         if (
             role == "admin"
             and profile.created_by
@@ -581,9 +580,6 @@ class AllPermissionsView(APIView):
 
         excluded_models = [
             "status",
-            # "project_status",
-            # "task_status",
-            # "subtask_status"
             "project_type",
             "usercontact",
             "useraddress",
@@ -3371,16 +3367,7 @@ class MetaDataView(APIView):
                     invalid.append(name)
 
             if invalid:
-                return Response(
-                    {
-                        "error": f"Invalid name: {', '.join(invalid)}."
-                        # "allowed_names": {
-                        #     key: list(value["models"].keys())
-                        #     for key, value in self.SECTIONS.items()
-                        # }
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
+                return Response({"error": f"Invalid name: {', '.join(invalid)}." },status=status.HTTP_400_BAD_REQUEST)
         else:
             requested = list(self.SECTIONS.keys())
 
@@ -3417,6 +3404,131 @@ class MetaDataView(APIView):
                 **section_data
             }
         return Response(response_data)
+
+
+
+#priority
+class PriorityListCreateView(APIView):
+    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_model="priority"
+    def get(self, request):
+        priorities= Priority.objects.all()
+        serializer= PrioritySerializer(priorities, many= True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def post(self,request):
+        serializer = PrioritySerializer(data= request.data)
+        if serializer. is_valid():
+            serializer.save(created_by= request.user)
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+class PriorityDetailView(APIView):
+    permission_classes= [IsAuthenticated, DynamicPermission]
+    permission_model= "priority"
+
+    def get_object(self,pk):
+        return get_object_or_404(Priority, pk=id)
+
+    def get(self, request, id):
+        priority= self.get_object(id)
+        serializer= PrioritySerializer(priority)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def put(self,request,id):
+        priority = self.get_object(id)
+        serializer= PrioritySerializer(priority, data= request.data)
+        if serializer.is_valid():
+            serializer.save(modified_by= request.user)
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status= status.HTTP_400_BAD_REQUEST)
+
+    def patch(self, request,id):
+        priority= self.get_object(id)
+        serializer=  PrioritySerializer(priority, data= request.data, partial= True)
+        if serializer.is_valid():
+            serializer.save(modified_by= request.user)
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class IssuesListCreateView(APIView):
+    permission_classes=[IsAuthenticated, DynamicPermission]
+    permission_model= "issues"
+    def get(self, request):
+        issues= Issues.objects.select_related("task","subtask","issue_status","priority","resolved_at","created_by","created_at","modified_by","modified_at").all()
+        task= request.query_params.get("task")
+        if task:
+            issues= issues.filter(task_id= task)
+        subtask= request.query_params.get("subtask")
+        if subtask:
+            issues= issues.filter(subtask_id= subtask)
+        issue_status= request.query_params.get("issue_status")
+        if issue_status:
+            issues= issues.filter(issue_status_id= issue_status)
+        priority = request.query_params.get("priority")
+        if priority:
+            issues = issues.filter(priority_id=priority)
+        title = request.query_params.get("title")
+        if title:
+            issues = issues.filter(title_id=title)
+
+        serializer= IssuesSerializer(issues, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        serializer= IssuesSerializer(data= request.data)
+        if serializer.is_valid():
+            serializer.save(created_by= request.user)
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+class IssueDetailView(APIView):
+    permission_classes= [IsAuthenticated, DynamicPermission]
+    permission_model= "issues"
+
+    def get_object(self, id):
+        return get_object_or_404(Issues, id=id)
+    def get(self, request, id):
+        issue= self.get_object(id)
+        serializer= IssuesSerializer(issue)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def put(self, request, id):
+        issue= self.get_object(id)
+        serializer= IssuesSerializer(issue, data= request.data)
+        if serializer.is_valid(): 
+            serializer.save(modified_by= request.user)
+            return Response(serializer.data, status=status. HTTP_200_OK)
+        return Response(serializer.errors, status= status.HTTP_400_BAD_REQUEST)
+
+    def patch(self, request,id):
+        issue= self.get_object(id)
+        serializer= IssuesSerializer(issue, data= request.data, partial= True)
+        if serializer.is_valid():
+            serializer.save(modified_by= request.user)
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    
+
+
+    
+
+
+
+
+    
+
+
+
+
+
+
+
+
+
+
+
 
 # USER RESTORE
 class UserRestoreView(APIView):
